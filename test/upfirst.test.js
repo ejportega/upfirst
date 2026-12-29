@@ -58,6 +58,12 @@ test('npm: optional packages for other systems are not a problem', async () => {
   assert.deepEqual(await need(app(files)), []);
 });
 
+test('npm: an install that was cut off is noticed, and started over', async () => {
+  const { 'node_modules/.package-lock.json': _, ...files } = npm('1.0.0', '1.0.0');
+  const [x] = await need(app(files));
+  assert.deepEqual([x.say, x.run], ['The last npm install did not finish', 'npm ci']);
+});
+
 test('a package that is in package.json but not on disk is missing, whatever the lockfile says', async () => {
   const files = npm('1.0.0', '1.0.0');
   files['package.json'].dependencies.b = '1.0.0';

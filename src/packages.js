@@ -18,11 +18,15 @@ export function packages({ app, root, lock, pm }) {
 
   const text = lock?.endsWith('.lockb') ? null : lock && read(lock);
   const run = INSTALL[pm === 'yarn' && !/^__metadata:/m.test(text ?? '') ? 'yarn1' : pm];
-  const need = say => ({ checked: 'packages', need: [{ kind: 'packages', say, run, cwd: root }] });
+  const need = (say, how = run) => ({ checked: 'packages', need: [{ kind: 'packages', say, run: how, cwd: root }] });
 
   if (!has(path.join(root, 'node_modules'))) {
     const uses = own.workspaces || has(path.join(root, 'pnpm-workspace.yaml')) || Object.keys({ ...own.dependencies, ...own.devDependencies }).length;
     return uses ? need('Packages are not installed') : { checked: 'packages' };
+  }
+  // npm writes its record last, so without one the install was cut off. Only "npm ci" starts over and runs the setup steps that were missed.
+  if (pm === 'npm' && lock && !has(path.join(root, 'node_modules/.package-lock.json')) && Object.keys(json(lock)?.packages ?? {}).some(where => where.includes('node_modules/'))) {
+    return need('The last npm install did not finish', 'npm ci');
   }
   const old = [...new Set([...absent(app, root), ...absent(root, root), ...(text ? outdated[pm](root, text) : [])])];
   if (!old.length) return { checked: 'packages' };
