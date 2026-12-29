@@ -13,7 +13,7 @@ Put `upfirst` in front of the command that starts your app. It finds missing pac
 You need Node 20 or newer, and [Bun](https://bun.sh) to install it:
 
 ```sh
-git clone https://github.com/ejportega/upfirst
+git clone https://github.com/enqop/upfirst
 cd upfirst
 bun install
 bun link

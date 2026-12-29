@@ -5,7 +5,7 @@
   "keywords": ["dev server", "git pull", "migrations", "env", "setup", "prisma", "drizzle", "knex"],
   "license": "MIT",
   "author": "Enrique Jose Ortega",
-  "repository": { "type": "git", "url": "git+https://github.com/ejportega/upfirst.git" },
+  "repository": { "type": "git", "url": "git+https://github.com/enqop/upfirst.git" },
   "type": "module",
   "bin": { "upfirst": "src/cli.js" },
   "files": ["src"],
