@@ -10,7 +10,7 @@ const time = name => Date.UTC(name.slice(0, 4), name.slice(4, 6) - 1, name.slice
 // How each tool names its changes on disk, and where it writes down the ones it has applied.
 const TOOLS = [
   {
-    name: 'Prisma', command: 'prisma migrate deploy', after: 'prisma generate', config: /^(schema\.prisma|prisma\.config\.\w+)$/,
+    name: 'Prisma', before: 'prisma generate', command: 'prisma migrate deploy', config: /^(schema\.prisma|prisma\.config\.\w+)$/,
     is: dir => path.basename(dir) === 'migrations' && has(path.join(dir, 'migration_lock.toml')),
     changes: dir => files(dir, name => has(path.join(dir, name, 'migration.sql'))).map(name => ({ name })),
     table: (config, url) => [url.searchParams.get('schema') ?? 'public', '_prisma_migrations'],
@@ -121,7 +121,8 @@ async function one({ root, pm }, dir, varsFor, options, only) {
     const notes = extra.length ? [`The database ${name} also has ${extra.length} newer change${extra.length > 1 ? 's' : ''} that ${extra.length > 1 ? 'are' : 'is'} not in this branch${typeof extra[0] === 'string' ? ` (${extra.slice(0, 2).join(', ')}${extra.length > 2 ? ', …' : ''})` : ''}`] : [];
     if (!missing.length) return { checked: 'database', need, notes };
 
-    const run = options.command ?? [tool.command, tool.after].filter(Boolean).map(c => `${EXEC[pm]} ${c}${tool.flags?.(dir, home, config) ?? ''}`).join(' && ');
+    // If the first part fails, the change stays unapplied, so the next run tries both again.
+    const run = options.command ?? [tool.before, tool.command].filter(Boolean).map(c => `${EXEC[pm]} ${c}${tool.flags?.(dir, home, config) ?? ''}`).join(' && ');
     const say = `${missing.length} database change${missing.length > 1 ? 's have' : ' has'} not been applied (${missing.slice(0, 2).join(', ')}${missing.length > 2 ? ', …' : ''})`;
     const gone = tool.strict && order.filter(name => !known.has(plain(name)));
     if (gone?.length) return { checked: 'database', need: [{ kind: 'database', say, tell: [`${tool.name} won't apply it, because ${gone[0]} was applied before and is not in this branch`, `Switch to the branch that has it and undo it there: ${EXEC[pm]} knex migrate:rollback`] }] };

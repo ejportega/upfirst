@@ -373,7 +373,7 @@ test('database', { skip: !DB && 'set UPFIRST_TEST_DB to run these' }, async t =>
     await db.query("update shop._prisma_migrations set rolled_back_at = now() where migration_name = '2_b'");
     const [x] = await need(app(files));
     assert.match(x.say, /\(2_b\)/);
-    assert.equal(x.run, 'npx --no prisma migrate deploy && npx --no prisma generate');
+    assert.equal(x.run, 'npx --no prisma generate && npx --no prisma migrate deploy');
   });
   await t.test('Prisma: changes go through directUrl, which must be on this computer too', async () => {
     const schema = 'datasource db {\n  provider = "postgresql"\n  url = env("MAIN_DB")\n  directUrl = env("DIRECT_DB")\n}';
@@ -386,7 +386,7 @@ test('database', { skip: !DB && 'set UPFIRST_TEST_DB to run these' }, async t =>
   });
   await t.test('Prisma: a schema in an unusual place is named in the command', async () => {
     const files = { 'package.json': {}, '.env': `MAIN_DB=${url}?schema=shop`, 'postgresql/schema.prisma': '', 'prisma.config.ts': 'export default { datasource: { url: process.env.MAIN_DB } }', 'postgresql/migrations/migration_lock.toml': '', 'postgresql/migrations/1_a/migration.sql': '', 'postgresql/migrations/2_b/migration.sql': '' };
-    assert.equal((await need(app(files)))[0].run, 'npx --no prisma migrate deploy --schema "postgresql/schema.prisma" && npx --no prisma generate --schema "postgresql/schema.prisma"');
+    assert.equal((await need(app(files)))[0].run, 'npx --no prisma generate --schema "postgresql/schema.prisma" && npx --no prisma migrate deploy --schema "postgresql/schema.prisma"');
     const [own] = await need(app({ ...files, 'prisma.config.ts': "export default { schema: 'postgresql/schema.prisma', datasource: { url: process.env.MAIN_DB } }" }));
     assert.doesNotMatch(own.run, /--schema/);
   });
