@@ -68,7 +68,7 @@ async function one({ root, pm }, dir, varsFor, options, only) {
 
   const vars = varsFor(home), places = [...new Set([dir, path.dirname(dir), path.dirname(path.dirname(dir)), path.join(home, 'prisma'), home])];
   const config = places.flatMap(d => files(d, name => tool.config.test(name)).map(name => read(path.join(d, name)))).join('\n').replace(/^\s*\/\/.*$/gm, '');
-  const setting = findSetting(config, vars, only);
+  const named = namesIn(config), setting = findSetting(named, vars, only);
   if (!setting) return { noAddress: shown };
 
   let url;
@@ -120,14 +120,17 @@ async function one({ root, pm }, dir, varsFor, options, only) {
     const gone = tool.strict && order.filter(name => !known.has(plain(name)));
     if (gone?.length) return { checked: 'database', need: [{ kind: 'database', say, tell: [`${tool.name} won't apply it, because ${gone[0]} was applied before and is not in this branch`, `Switch to the branch that has it and undo it there: ${EXEC[pm]} knex migrate:rollback`] }] };
     if (!mine) return { checked: 'database', notes, need: [...need, { kind: 'database', say, tell: [`This database is on ${url.hostname}, not on your computer, so upfirst won't change it`, `To do it yourself: ${run}`] }] };
-    return { checked: 'database', notes, need: [...need, { kind: 'database', say, run, cwd: options.command ? root : home, env: { [setting]: vars[setting] }, ask: state.used && `Apply to ${name} on ${where}?` }] };
+    return { checked: 'database', notes, need: [...need, { kind: 'database', say, run, cwd: options.command ? root : home, env: Object.fromEntries([setting, ...named.filter(n => isLocal(hostOf(vars[n])))].map(n => [n, vars[n]])), ask: state.used && `Apply to ${name} on ${where}?` }] };
   } catch (error) { return note(error.message); } finally { await db.end().catch(() => {}); }
 }
 
+// The settings named in the tool's own config. Prisma makes its changes through directUrl when there is one, so that comes first.
+const namesIn = config => [/\bdirectUrl\s*=\s*env\(\s*["'](\w+)/, /\benv(?:\(\s*["']|\.|\[\s*["'])(\w+)/].flatMap(find => [...config.matchAll(new RegExp(find, 'g'))].map(m => m[1]));
+const hostOf = address => { try { return new URL(address).hostname; } catch { return ''; } };
+
 // The setting that holds the address: the one named in the tool's own config, or the usual names when there is only one place it can be.
-function findSetting(config, vars, only) {
+function findSetting(named, vars, only) {
   const isPostgres = name => /^postgres(ql)?:\/\//.test(vars[name] ?? '');
-  const named = [...config.matchAll(/\benv(?:\(\s*["']|\.|\[\s*["'])(\w+)/g)].map(m => m[1]);
   const found = named.find(isPostgres);
   if (found || !only || named.some(name => /URL|URI|DATABASE|PG|POSTGRES/i.test(name))) return found;
   const usual = Object.keys(vars).filter(name => /DATABASE|POSTGRES|DB/.test(name) && !/TEST|SHADOW|REPLICA|READ/.test(name));

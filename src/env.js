@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { has, read, list, findFolders } from './project.js';
 
-const EXAMPLES = ['.env.example', '.env.sample', '.env.template', '.env.dist', '.env.local.example', '.env.development.example', '.env.dev.example', '.env.example.local', 'env.example', 'example.env'];
+const EXAMPLES = ['.env.dev.example', '.env.development.example', '.env.example', '.env.sample', '.env.template', '.env.dist', '.env.local.example', '.env.example.local', 'env.example', 'example.env'];
 const LOADED = ['.env', '.env.development', '.env.local', '.env.development.local']; // later files win, as in Next.js and Vite
 const LINE = /^[ \t]*(#?)[ \t]*(?:export[ \t]+)?([A-Za-z_][A-Za-z0-9_]*)[ \t]*=[ \t]*(?:"((?:[^"\\]|\\.)*)"|'([^']*)'|`([^`]*)`|([^\n#]*))/gm;
 

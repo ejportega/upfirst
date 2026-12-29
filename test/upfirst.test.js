@@ -146,6 +146,11 @@ test('settings: with no .env at all, it gives the command to make one', () => {
   assert.ok(!fs.existsSync(path.join(dir, '.env')));
 });
 
+test('settings: an example made for development comes before the general one', async () => {
+  const dir = app({ '.env.example': 'ADMIN=\n', '.env.dev.example': 'A=1\n', '.env': 'A=1' });
+  assert.deepEqual(await need(dir), []);
+});
+
 test('settings: a file for tests is not your settings file', async () => {
   const [x] = await need(app({ '.env.example': 'KEY=', '.env.test': 'KEY=1', '.env.production': '' }));
   assert.match(x.say, /There is no \.env file/);
@@ -351,6 +356,15 @@ test('database', { skip: !DB && 'set UPFIRST_TEST_DB to run these' }, async t =>
     const [x] = await need(app(files));
     assert.match(x.say, /\(2_b\)/);
     assert.equal(x.run, 'npx --no prisma migrate deploy && npx --no prisma generate');
+  });
+  await t.test('Prisma: changes go through directUrl, which must be on this computer too', async () => {
+    const schema = 'datasource db {\n  provider = "postgresql"\n  url = env("MAIN_DB")\n  directUrl = env("DIRECT_DB")\n}';
+    const files = direct => ({ '.env': `MAIN_DB=${url}?schema=shop\nDIRECT_DB=${direct}`, 'prisma/schema.prisma': schema, 'prisma/migrations/migration_lock.toml': '', 'prisma/migrations/1_a/migration.sql': '', 'prisma/migrations/2_b/migration.sql': '' });
+    const [x] = await need(app(files(`${url}?schema=shop`)));
+    assert.deepEqual(Object.keys(x.env).sort(), ['DIRECT_DB', 'MAIN_DB']);
+    const far = await look(app(files('postgres://me:pw@db.example.invalid:5432/live')));
+    assert.ok(!far.need.some(x => x.run));
+    assert.match(far.notes.join(), /db\.example\.invalid/);
   });
   await t.test('Drizzle: both the old and the new folder layout', async () => {
     await db.query('create schema drizzle; create table drizzle.__drizzle_migrations(created_at bigint, hash text); insert into drizzle.__drizzle_migrations values (1000)');
