@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import { has, read, json, list, findFolders } from './project.js';
+import { has, read, json, list, findFolders, plainText } from './project.js';
 import { isLocal, answers } from './services.js';
 
 const EXEC = { npm: 'npx --no', pnpm: 'pnpm exec', yarn: 'yarn', bun: 'bunx --no-install' }; // never downloads another version of the tool
@@ -19,7 +19,8 @@ const TOOLS = [
     // Prisma only looks in two places by itself, so a schema anywhere else has to be named, unless the project's own config does.
     flags: (dir, home, config) => {
       const schema = path.join(path.dirname(dir), 'schema.prisma'), usual = ['schema.prisma', 'prisma/schema.prisma'].some(file => has(path.join(home, file)));
-      return !usual && has(schema) && !/\bschema\s*:/.test(config) && !json(path.join(home, 'package.json'))?.prisma?.schema ? ` --schema ${path.relative(home, schema).split(path.sep).join('/')}` : '';
+      const at = path.relative(home, schema).split(path.sep).join('/');
+      return !usual && has(schema) && !/\bschema\s*:/.test(config) && !json(path.join(home, 'package.json'))?.prisma?.schema && plainText(at) ? ` --schema "${at}"` : '';
     },
     until: { package: 'prisma', major: 8 }, // Prisma 8 replaced its whole way of working
   },

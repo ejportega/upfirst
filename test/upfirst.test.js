@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { check } from '../src/check.js';
-import { unfold } from '../src/project.js';
+import { unfold, plainText } from '../src/project.js';
 import { parse, expand } from '../src/env.js';
 import { addresses, isLocal } from '../src/services.js';
 import { fits, node } from '../src/node.js';
@@ -287,6 +287,14 @@ test('"skip" turns off a check, one setting or one service', async () => {
   assert.deepEqual((await need(dir)).map(x => x.tell[0]), ['Add this line: A=1']);
 });
 
+test('text from the project can not smuggle a command into the shell', async () => {
+  for (const fine of ['-f docker-compose.dev.yml -p app_1', 'my files/schema.prisma', 'packages/@org/db']) assert.ok(plainText(fine), fine);
+  for (const bad of ['a;b', 'a&b', 'a|b', '$(a)', '`a`', '"a', "'a", 'a>b', 'a\nb', '${A}', 'a\\b']) assert.ok(!plainText(bad), bad);
+  const dir = app({ 'package.json': { scripts: { db: 'docker compose -f $(touch${IFS}pwned) up' } }, '.env': 'DATABASE_URL=postgres://localhost:59993/x' });
+  await look(dir);
+  assert.ok(!fs.existsSync(path.join(dir, 'pwned')));
+});
+
 // ---------- database
 
 test('database', { skip: !DB && 'set UPFIRST_TEST_DB to run these' }, async t => {
@@ -368,7 +376,7 @@ test('database', { skip: !DB && 'set UPFIRST_TEST_DB to run these' }, async t =>
   });
   await t.test('Prisma: a schema in an unusual place is named in the command', async () => {
     const files = { 'package.json': {}, '.env': `MAIN_DB=${url}?schema=shop`, 'postgresql/schema.prisma': '', 'prisma.config.ts': 'export default { datasource: { url: process.env.MAIN_DB } }', 'postgresql/migrations/migration_lock.toml': '', 'postgresql/migrations/1_a/migration.sql': '', 'postgresql/migrations/2_b/migration.sql': '' };
-    assert.equal((await need(app(files)))[0].run, 'npx --no prisma migrate deploy --schema postgresql/schema.prisma && npx --no prisma generate --schema postgresql/schema.prisma');
+    assert.equal((await need(app(files)))[0].run, 'npx --no prisma migrate deploy --schema "postgresql/schema.prisma" && npx --no prisma generate --schema "postgresql/schema.prisma"');
     const [own] = await need(app({ ...files, 'prisma.config.ts': "export default { schema: 'postgresql/schema.prisma', datasource: { url: process.env.MAIN_DB } }" }));
     assert.doesNotMatch(own.run, /--schema/);
   });

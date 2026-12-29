@@ -6,6 +6,9 @@ export const read = file => { try { return fs.readFileSync(file, 'utf8'); } catc
 export const json = file => { try { return JSON.parse(read(file)); } catch { return null; } };
 export const list = dir => { try { return fs.readdirSync(dir, { withFileTypes: true }); } catch { return []; } };
 
+// Text from the project is only put in a command when the shell can't take it for another command.
+export const plainText = text => !/[^\p{L}\p{N}\s@%+=:,./_~-]|[\r\n]/u.test(text);
+
 const LOCKFILES = { 'pnpm-lock.yaml': 'pnpm', 'yarn.lock': 'yarn', 'bun.lock': 'bun', 'bun.lockb': 'bun', 'package-lock.json': 'npm' };
 
 // What each package manager leaves behind in node_modules. It shows which one was really used.

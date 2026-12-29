@@ -1,7 +1,7 @@
 import net from 'node:net';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { has, json } from './project.js';
+import { has, json, plainText } from './project.js';
 
 export const isLocal = host => /^(localhost|127(\.\d+){3}|0\.0\.0\.0|::1)$/.test(host.replace(/^\[|\]$/g, ''));
 
@@ -43,7 +43,7 @@ function composeSetups({ app, root }) {
   const dirs = [...new Set([app, root])];
   const flag = /\s+(?:-f|--file|-p|--project-name|--project-directory|--env-file)[ =]\S+/;
   const command = new RegExp(`docker[ -]compose((?:${flag.source})+)\\s+up\\b`, 'g');
-  const scripted = dirs.flatMap(dir => Object.values(json(path.join(dir, 'package.json'))?.scripts ?? {}).flatMap(text => [...text.matchAll(command)].map(m => ({ cwd: dir, flags: m[1].trim() })))).filter(s => !/\b(prod\w*|staging|tests?|e2e|ci)\b/.test(s.flags));
+  const scripted = dirs.flatMap(dir => Object.values(json(path.join(dir, 'package.json'))?.scripts ?? {}).flatMap(text => [...text.matchAll(command)].map(m => ({ cwd: dir, flags: m[1].trim() })))).filter(s => !/\b(prod\w*|staging|tests?|e2e|ci)\b/.test(s.flags) && plainText(s.flags));
 
   const usual = [...dirs, path.join(root, 'docker')].flatMap(dir => ['.dev', '.local', '-dev', '-local', ''].flatMap(kind =>
     ['compose', 'docker-compose'].flatMap(name => ['.yaml', '.yml'].map(end => name + kind + end)).filter(file => has(path.join(dir, file))).map(file => ({ cwd: dir, flags: kind ? `-f ${file}` : '' }))));
