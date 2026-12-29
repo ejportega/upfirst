@@ -22,6 +22,8 @@ When nothing is missing, it prints `✓ Ready` with what it checked, and starts 
 
 It is for running an app on your own computer. The app's database, cache and other services can be in Docker.
 
+> **Not on npm yet**, so `npx upfirst` doesn't work today. To try it now, clone this repo, run `npm ci` in it, then use `node /path/to/upfirst/src/cli.js npm run dev` in your own project.
+
 ## What it checks
 
 It compares what the project says it needs with what is really on your machine.
