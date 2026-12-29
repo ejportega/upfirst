@@ -312,16 +312,32 @@ test('database', { skip: !DB && 'set UPFIRST_TEST_DB to run these' }, async t =>
     await db.query("create table changes(name text); insert into changes values ('1_a.js'), ('2_b.js')");
     assert.equal(await found({ ...knex, 'knexfile.js': `${config}\n// \nconst migrations = { tableName: 'changes' }` }), undefined);
   });
-  await t.test('Prisma: reads the setting and the schema it uses, and a failed change is not applied', async () => {
+  await t.test('Knex: changes left over from another branch are mentioned, and Knex refuses to go on without them', async () => {
+    const f = { '.env': knex['.env'], 'knexfile.js': `const migrations = { tableName: 'changes' }; ${config}`, 'migrations/1_a.ts': '' };
+    const r = await look(app(f));
+    assert.deepEqual(r.need, []);
+    assert.match(r.notes.join(), /also has 1 newer change that is not in this branch \(2_b\.js\)/);
+    const [x] = await need(app({ ...f, 'migrations/3_c.ts': '' }));
+    assert.match(x.tell[0], /2_b\.js was applied before and is not in this branch/);
+    assert.ok(!x.run);
+  });
+  await t.test('Prisma: reads the setting and the schema it uses, and never retries a change that failed halfway', async () => {
     await db.query("create schema shop; create table shop._prisma_migrations(migration_name text, finished_at timestamptz, rolled_back_at timestamptz); insert into shop._prisma_migrations values ('1_a', now(), null), ('2_b', null, null)");
     const files = { '.env': `MAIN_DB=${url}?schema=shop`, 'prisma/schema.prisma': 'datasource db {\n  provider = "postgresql"\n  url = env("MAIN_DB")\n}', 'prisma/migrations/migration_lock.toml': '', 'prisma/migrations/1_a/migration.sql': '', 'prisma/migrations/2_b/migration.sql': '' };
+    const [failed] = await need(app(files));
+    assert.match(failed.say, /2_b failed halfway/);
+    assert.ok(!failed.run);
+    await db.query("update shop._prisma_migrations set rolled_back_at = now() where migration_name = '2_b'");
     const [x] = await need(app(files));
     assert.match(x.say, /\(2_b\)/);
     assert.equal(x.run, 'npx --no prisma migrate deploy && npx --no prisma generate');
   });
   await t.test('Drizzle: both the old and the new folder layout', async () => {
-    await db.query('create schema drizzle; create table drizzle.__drizzle_migrations(created_at bigint); insert into drizzle.__drizzle_migrations values (1000)');
+    await db.query('create schema drizzle; create table drizzle.__drizzle_migrations(created_at bigint, hash text); insert into drizzle.__drizzle_migrations values (1000)');
     assert.equal(await found({ '.env': knex['.env'], 'drizzle/meta/_journal.json': { entries: [{ tag: '0000_a', when: 1000 }, { tag: '0001_b', when: 2000 }] } }), '0001_b');
+    const [old] = await need(app({ '.env': knex['.env'], 'drizzle/meta/_journal.json': { entries: [{ tag: '0000_a', when: 1000 }, { tag: '0001_older', when: 500 }] } }));
+    assert.match(old.say, /0001_older was skipped/);
+    assert.ok(!old.run);
     await db.query("alter table drizzle.__drizzle_migrations add name text; update drizzle.__drizzle_migrations set name = '20260101000000_a'");
     const folder = name => ({ [`drizzle/${name}/migration.sql`]: '', [`drizzle/${name}/snapshot.json`]: '' });
     assert.equal(await found({ '.env': knex['.env'], ...folder('20260101000000_a'), ...folder('20260102000000_b') }), '20260102000000_b');

@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { createHash } from 'node:crypto';
 import { has, read, json, list, findFolders } from './project.js';
 import { isLocal, answers } from './services.js';
 
@@ -13,7 +14,8 @@ const TOOLS = [
     is: dir => path.basename(dir) === 'migrations' && has(path.join(dir, 'migration_lock.toml')),
     changes: dir => files(dir, name => has(path.join(dir, name, 'migration.sql'))).map(name => ({ name })),
     table: (config, url) => [url.searchParams.get('schema') ?? 'public', '_prisma_migrations'],
-    applied: rows => rows.filter(r => r.finished_at && !r.rolled_back_at).map(r => r.migration_name),
+    applied: rows => rows.filter(r => r.finished_at && !r.rolled_back_at).sort((a, b) => a.started_at - b.started_at).map(r => r.migration_name),
+    failed: rows => rows.find(r => !r.finished_at && !r.rolled_back_at)?.migration_name,
     until: { package: 'prisma', major: 8 }, // Prisma 8 replaced its whole way of working
   },
   {
@@ -21,17 +23,24 @@ const TOOLS = [
     is: dir => has(path.join(dir, 'meta/_journal.json')) || list(dir).some(e => e.isDirectory() && has(path.join(dir, e.name, 'snapshot.json')) && has(path.join(dir, e.name, 'migration.sql'))),
     changes: dir => json(path.join(dir, 'meta/_journal.json'))?.entries.map(e => ({ name: e.tag, at: e.when })) ?? files(dir, name => has(path.join(dir, name, 'migration.sql'))).map(name => ({ name, at: time(name) })),
     table: config => [config.match(/migrations:\s*\{[^}]*schema:\s*['"](\w+)/)?.[1] ?? 'drizzle', config.match(/migrations:\s*\{[^}]*table:\s*['"](\w+)/)?.[1] ?? '__drizzle_migrations'],
-    applied: rows => rows.map(r => r.name ?? Number(r.created_at)),
-    inOrder: true, // the stable version only runs changes newer than the last one it applied
+    applied: rows => rows.sort((a, b) => a.id - b.id).map(r => r.name ?? Number(r.created_at)),
+    // The stable version only runs changes newer than the last one it applied, and silently skips the rest.
+    skipped: (dir, changes, rows) => {
+      if (rows.some(r => r.name)) return []; // newer versions keep the name, and skip nothing
+      const last = Math.max(0, ...rows.map(r => Number(r.created_at))), times = new Set(rows.map(r => Number(r.created_at))), hashes = new Set(rows.map(r => r.hash));
+      return changes.filter(c => c.at <= last && !times.has(c.at) && !hashes.has(createHash('sha256').update(read(path.join(dir, `${c.name}.sql`)) ?? '').digest('hex')));
+    },
   },
   {
     name: 'Knex', command: 'knex migrate:latest', config: /^knexfile\.\w+$/,
     is: dir => path.basename(dir) === 'migrations' && [dir, path.dirname(dir), path.dirname(path.dirname(dir))].some(d => files(d, name => /^knexfile\.\w+$/.test(name)).length),
     changes: dir => files(dir, name => /\.[cm]?[jt]s$/.test(name) && !name.endsWith('.d.ts')).map(name => ({ name })),
     table: config => [config.match(/\bschemaName:\s*['"](\w+)/)?.[1] ?? null, config.match(/\btableName:\s*['"](\w+)/)?.[1] ?? 'knex_migrations'],
-    applied: rows => rows.map(r => r.name),
+    applied: rows => rows.sort((a, b) => a.id - b.id).map(r => r.name),
+    strict: true, // refuses to run when a change it applied before is gone
   },
 ];
+const plain = name => String(name).replace(/\.[cm]?[jt]s$/, ''); // the same change can be recorded as .ts or .js
 const note = text => ({ notes: [`Database not checked: ${text}`] });
 
 export async function database(project, varsFor, options = {}) {
@@ -82,20 +91,34 @@ async function one({ root, pm }, dir, varsFor, options, only) {
       where c.relkind = 'r' and n.nspname !~ '^pg_' and n.nspname <> 'information_schema') as used`, [full]);
     if (!state.recorded && state.used) return note(`its tables were not made by ${tool.name}'s change files, so there is nothing to compare`);
 
-    const changes = tool.changes(dir), rows = state.recorded ? (await db.query(`select * from ${full}`)).rows : [], applied = new Set(tool.applied(rows));
-    const isApplied = c => applied.has(c.name) || (c.at !== undefined && applied.has(c.at));
+    const changes = tool.changes(dir), rows = state.recorded ? (await db.query(`select * from ${full}`)).rows : [], order = tool.applied(rows), applied = new Set(order.map(plain));
+    const isApplied = c => applied.has(plain(c.name)) || applied.has(String(c.at));
     if (applied.size && changes.length && !changes.some(isApplied)) {
       return { checked: 'database', need: [{ kind: 'database', say: `The database ${name} on ${where} looks like another project's: none of the ${applied.size} change${applied.size > 1 ? 's' : ''} applied to it ${applied.size > 1 ? 'are' : 'is'} in this project`,
         tell: [`upfirst won't touch it. Check ${setting} in your .env file, or stop the other project's database`] }] };
     }
-    const byTime = tool.inOrder && rows.every(r => !r.name), last = Math.max(0, ...rows.map(r => Number(r.created_at) || 0));
+    const failed = tool.failed?.(rows);
+    if (failed) {
+      return { checked: 'database', need: [{ kind: 'database', say: `The database change ${failed} failed halfway, and ${tool.name} won't apply anything until you settle it`,
+        tell: [`If you undid it: ${EXEC[pm]} prisma migrate resolve --rolled-back ${failed}`, `If you finished it by hand: ${EXEC[pm]} prisma migrate resolve --applied ${failed}`] }] };
+    }
+    const skipped = tool.skipped?.(dir, changes, rows) ?? [], last = Math.max(0, ...rows.map(r => Number(r.created_at) || 0));
+    const byTime = tool.skipped && rows.every(r => !r.name);
     const missing = changes.filter(c => byTime ? c.at > last : !isApplied(c)).map(c => c.name);
-    if (!missing.length) return { checked: 'database' };
+    const need = skipped.map(c => ({ kind: 'database', say: `The database change ${c.name} was skipped`,
+      tell: [`${tool.name} never runs a change that is older than the last one it applied. This happens after merging branches`, `Run ${path.relative(root, path.join(dir, `${c.name}.sql`))} on ${name} yourself, or delete it and generate it again`] }));
+    // Changes applied after the last one this branch knows: left over from another branch.
+    const known = new Set(changes.flatMap(c => [plain(c.name), String(c.at)]));
+    const extra = order.slice(order.findLastIndex(name => known.has(plain(name))) + 1);
+    const notes = extra.length ? [`The database ${name} also has ${extra.length} newer change${extra.length > 1 ? 's' : ''} that ${extra.length > 1 ? 'are' : 'is'} not in this branch${typeof extra[0] === 'string' ? ` (${extra.slice(0, 2).join(', ')}${extra.length > 2 ? ', …' : ''})` : ''}`] : [];
+    if (!missing.length) return { checked: 'database', need, notes };
 
     const run = options.command ?? [tool.command, tool.after].filter(Boolean).map(c => `${EXEC[pm]} ${c}`).join(' && ');
     const say = `${missing.length} database change${missing.length > 1 ? 's have' : ' has'} not been applied (${missing.slice(0, 2).join(', ')}${missing.length > 2 ? ', …' : ''})`;
-    if (!mine) return { checked: 'database', need: [{ kind: 'database', say, tell: [`This database is on ${url.hostname}, not on your computer, so upfirst won't change it`, `To do it yourself: ${run}`] }] };
-    return { checked: 'database', need: [{ kind: 'database', say, run, cwd: options.command ? root : home, env: { [setting]: vars[setting] }, ask: state.used && `Apply to ${name} on ${where}?` }] };
+    const gone = tool.strict && order.filter(name => !known.has(plain(name)));
+    if (gone?.length) return { checked: 'database', need: [{ kind: 'database', say, tell: [`${tool.name} won't apply it, because ${gone[0]} was applied before and is not in this branch`, `Switch to the branch that has it and undo it there: ${EXEC[pm]} knex migrate:rollback`] }] };
+    if (!mine) return { checked: 'database', notes, need: [...need, { kind: 'database', say, tell: [`This database is on ${url.hostname}, not on your computer, so upfirst won't change it`, `To do it yourself: ${run}`] }] };
+    return { checked: 'database', notes, need: [...need, { kind: 'database', say, run, cwd: options.command ? root : home, env: { [setting]: vars[setting] }, ask: state.used && `Apply to ${name} on ${where}?` }] };
   } catch (error) { return note(error.message); } finally { await db.end().catch(() => {}); }
 }
 
