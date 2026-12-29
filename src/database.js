@@ -16,6 +16,11 @@ const TOOLS = [
     table: (config, url) => [url.searchParams.get('schema') ?? 'public', '_prisma_migrations'],
     applied: rows => rows.filter(r => r.finished_at && !r.rolled_back_at).sort((a, b) => a.started_at - b.started_at).map(r => r.migration_name),
     failed: rows => rows.find(r => !r.finished_at && !r.rolled_back_at)?.migration_name,
+    // Prisma only looks in two places by itself, so a schema anywhere else has to be named, unless the project's own config does.
+    flags: (dir, home, config) => {
+      const schema = path.join(path.dirname(dir), 'schema.prisma'), usual = ['schema.prisma', 'prisma/schema.prisma'].some(file => has(path.join(home, file)));
+      return !usual && has(schema) && !/\bschema\s*:/.test(config) && !json(path.join(home, 'package.json'))?.prisma?.schema ? ` --schema ${path.relative(home, schema).split(path.sep).join('/')}` : '';
+    },
     until: { package: 'prisma', major: 8 }, // Prisma 8 replaced its whole way of working
   },
   {
@@ -115,7 +120,7 @@ async function one({ root, pm }, dir, varsFor, options, only) {
     const notes = extra.length ? [`The database ${name} also has ${extra.length} newer change${extra.length > 1 ? 's' : ''} that ${extra.length > 1 ? 'are' : 'is'} not in this branch${typeof extra[0] === 'string' ? ` (${extra.slice(0, 2).join(', ')}${extra.length > 2 ? ', …' : ''})` : ''}`] : [];
     if (!missing.length) return { checked: 'database', need, notes };
 
-    const run = options.command ?? [tool.command, tool.after].filter(Boolean).map(c => `${EXEC[pm]} ${c}`).join(' && ');
+    const run = options.command ?? [tool.command, tool.after].filter(Boolean).map(c => `${EXEC[pm]} ${c}${tool.flags?.(dir, home, config) ?? ''}`).join(' && ');
     const say = `${missing.length} database change${missing.length > 1 ? 's have' : ' has'} not been applied (${missing.slice(0, 2).join(', ')}${missing.length > 2 ? ', …' : ''})`;
     const gone = tool.strict && order.filter(name => !known.has(plain(name)));
     if (gone?.length) return { checked: 'database', need: [{ kind: 'database', say, tell: [`${tool.name} won't apply it, because ${gone[0]} was applied before and is not in this branch`, `Switch to the branch that has it and undo it there: ${EXEC[pm]} knex migrate:rollback`] }] };

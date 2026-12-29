@@ -366,6 +366,12 @@ test('database', { skip: !DB && 'set UPFIRST_TEST_DB to run these' }, async t =>
     assert.ok(!far.need.some(x => x.run));
     assert.match(far.notes.join(), /db\.example\.invalid/);
   });
+  await t.test('Prisma: a schema in an unusual place is named in the command', async () => {
+    const files = { 'package.json': {}, '.env': `MAIN_DB=${url}?schema=shop`, 'postgresql/schema.prisma': '', 'prisma.config.ts': 'export default { datasource: { url: process.env.MAIN_DB } }', 'postgresql/migrations/migration_lock.toml': '', 'postgresql/migrations/1_a/migration.sql': '', 'postgresql/migrations/2_b/migration.sql': '' };
+    assert.equal((await need(app(files)))[0].run, 'npx --no prisma migrate deploy --schema postgresql/schema.prisma && npx --no prisma generate --schema postgresql/schema.prisma');
+    const [own] = await need(app({ ...files, 'prisma.config.ts': "export default { schema: 'postgresql/schema.prisma', datasource: { url: process.env.MAIN_DB } }" }));
+    assert.doesNotMatch(own.run, /--schema/);
+  });
   await t.test('Drizzle: both the old and the new folder layout', async () => {
     await db.query('create schema drizzle; create table drizzle.__drizzle_migrations(created_at bigint, hash text); insert into drizzle.__drizzle_migrations values (1000)');
     assert.equal(await found({ '.env': knex['.env'], 'drizzle/meta/_journal.json': { entries: [{ tag: '0000_a', when: 1000 }, { tag: '0001_b', when: 2000 }] } }), '0001_b');
