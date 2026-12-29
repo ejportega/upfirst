@@ -30,7 +30,10 @@ export function expand(vars) {
 export const load = (...dirs) => expand({ ...Object.assign({}, ...dirs.flatMap(dir => LOADED.map(file => parse(read(path.join(dir, file)))))), ...process.env });
 
 const exampleIn = dir => EXAMPLES.map(file => path.join(dir, file)).find(has);
-const envFilesIn = dir => list(dir).map(e => e.name).filter(name => /^\.env/.test(name) && !/example|sample|template|dist$|schema|vault/.test(name) && !EXAMPLES.includes(name));
+// The files that hold your own settings. Files for tests or live servers only count when the command names them.
+const envFilesIn = (dir, command) => list(dir).map(e => e.name).filter(name => /^\.env/.test(name) && !/example|sample|template|dist$|schema|vault/.test(name)
+  && (!/test|e2e|prod|staging|preview|\.ci\b/.test(name) || command.includes(name)));
+const copy = (from, to) => `${process.platform === 'win32' ? 'copy' : 'cp'} ${from} ${to}`;
 const line = ([name, value]) => `${name}=${!value ? '<your value>' : /^[\w@%./:+<>-]*$/.test(value) ? value : value.includes("'") ? `"${value}"` : `'${value}'`}`;
 
 // Says which settings are missing. It never writes to a settings file, because those belong to the person.
@@ -39,19 +42,23 @@ export function env({ cwd, app, root }, command, skip) {
   if (keeper) return { notes: [`Settings not checked: this project gets them from ${keeper}`] };
 
   const here = [...new Set([app, root])];
-  const others = findFolders(root, dir => exampleIn(dir), 3).filter(dir => !here.includes(dir) && envFilesIn(dir).length); // apps you have set up before
-  const dirs = [...here, ...others].filter(exampleIn);
-  return dirs.length ? { checked: 'settings', need: dirs.flatMap(dir => folder(dir, cwd, skip)) } : {};
+  const others = findFolders(root, dir => exampleIn(dir), 3).filter(dir => !here.includes(dir)), used = others.filter(dir => envFilesIn(dir, command).length);
+  if (others.length && !here.some(exampleIn) && ![...here, ...used].some(dir => envFilesIn(dir, command).length)) { // a fresh clone of a repo with several apps
+    const show = file => path.relative(cwd, file);
+    return { checked: 'settings', need: [{ kind: 'settings', say: 'There are no .env files yet', tell: ['Make the ones you need, then fill in your own values:', ...others.slice(0, 6).map(dir => '  ' + copy(show(exampleIn(dir)), show(path.join(dir, '.env')))), ...(others.length > 6 ? [`  and ${others.length - 6} more`] : [])] }] };
+  }
+  const dirs = [...here, ...used].filter(exampleIn);
+  return dirs.length ? { checked: 'settings', need: dirs.flatMap(dir => folder(dir, cwd, command, skip)) } : {};
 }
 
-function folder(dir, cwd, skip) {
-  const example = path.basename(exampleIn(dir)), files = envFilesIn(dir), show = file => path.relative(cwd, path.join(dir, file)) || file;
+function folder(dir, cwd, command, skip) {
+  const example = path.basename(exampleIn(dir)), files = envFilesIn(dir, command), show = file => path.relative(cwd, path.join(dir, file)) || file;
   const known = Object.assign({}, ...files.map(file => parse(read(path.join(dir, file)), true)), process.env);
   const missing = Object.entries(parse(read(path.join(dir, example)))).filter(([name]) => !(name in known) && !skip.has(name));
   if (!missing.length) return [];
   const item = (say, tell) => [{ kind: 'settings', say, tell }];
 
-  if (!files.length) return item(`There is no ${show('.env')} file`, [`Make one: ${process.platform === 'win32' ? 'copy' : 'cp'} ${show(example)} ${show('.env')}`, 'Then fill in your own values and run this again']);
+  if (!files.length) return item(`There is no ${show('.env')} file`, [`Make one: ${copy(show(example), show('.env'))}`, 'Then fill in your own values and run this again']);
   const file = show(LOADED.find(f => files.includes(f)) ?? files[0]), n = missing.length;
   if (n > 10) return item(`${n} settings in ${show(example)} are not in your ${file}`, [`Compare the two files. The first ones are ${missing.slice(0, 5).map(([name]) => name).join(', ')}`]);
   return item(`${n} setting${n > 1 ? 's' : ''} in ${show(example)} ${n > 1 ? 'are' : 'is'} not in your ${file}`, n > 1 ? ['Add these lines:', ...missing.map(m => '  ' + line(m))] : [`Add this line: ${line(missing[0])}`]);

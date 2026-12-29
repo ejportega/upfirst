@@ -146,8 +146,23 @@ test('settings: with no .env at all, it gives the command to make one', () => {
   assert.ok(!fs.existsSync(path.join(dir, '.env')));
 });
 
+test('settings: a file for tests is not your settings file', async () => {
+  const [x] = await need(app({ '.env.example': 'KEY=', '.env.test': 'KEY=1', '.env.production': '' }));
+  assert.match(x.say, /There is no \.env file/);
+});
+
+test('settings: in a fresh clone with several apps, it shows how to make each file, until you have one', async () => {
+  const files = { 'package.json': { workspaces: ['apps/*'] }, 'node_modules/x': '', 'apps/web/package.json': {}, 'apps/web/.env.sample': 'A=1', 'apps/web/.env.test': 'A=1', 'apps/docs/package.json': {}, 'apps/docs/.env.example': 'B=1' };
+  const [x] = await need(app(files));
+  assert.match(x.tell.join('\n'), /(cp|copy) apps\/docs\/\.env\.example apps\/docs\/\.env\n.*apps\/web\/\.env\.sample apps\/web\/\.env/);
+  assert.deepEqual(await need(app({ ...files, 'apps/web/.env': 'A=2' })), []);
+});
+
 test('settings: one you have in another .env file, or turned off, is not missing', async () => {
-  assert.deepEqual(await need(app({ '.env.example': 'A=1\nB=2\nC=3\n', '.env': '# B=2', '.env.local': 'A=9', '.env.staging': 'C=1' })), []);
+  assert.deepEqual(await need(app({ '.env.example': 'A=1\nB=2\nC=3\n', '.env': '# B=2', '.env.local': 'A=9', '.env.dev': 'C=1' })), []);
+  const staging = { '.env.example': 'A=1', '.env.staging': 'A=1' };
+  assert.equal((await need(app(staging))).length, 1);
+  assert.deepEqual(await need(app(staging), 'env-cmd', '-f', '.env.staging', 'node', 'server.js'), []);
 });
 
 test('settings: not asked for when a secrets tool provides them', async () => {
