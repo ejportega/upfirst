@@ -86,7 +86,10 @@ async function run({ run, cwd, env }) {
     process.stdout.write(`\r\x1b[K  ${dim(`Running for ${s < 60 ? '' : `${Math.floor(s / 60)}m `}${s % 60}s`)}`);
   }, 1000);
   for (const stream of [child.stdout, child.stderr]) stream.on('data', data => { output += data; });
+  const stop = () => { console.log(['', ...output.trim().split('\n').slice(-5), yellow('You stopped it, so your app was not started.')].join('\n')); process.exit(130); };
+  process.on('SIGINT', stop);
   const code = await new Promise(done => child.on('close', done));
+  process.off('SIGINT', stop);
   if (clock) { clearInterval(clock); process.stdout.write('\r\x1b[K'); }
   if (code === 0) return;
   if (/^docker/.test(run) && /docker (daemon|api|desktop)|docker\.sock|docker: (command )?not found/i.test(output)) console.log(yellow('Docker is not running, or not installed. Start it, then run this again.'));
