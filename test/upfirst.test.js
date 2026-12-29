@@ -232,6 +232,7 @@ test('it says so when the database could not be checked', () => {
   const f = files => upfirst(app({ 'migrations/1_a.js': '', ...files }), '--check').out;
   assert.match(f({ 'knexfile.js': "module.exports = { connection: require('config').get('db') }" }), /Database not checked: no Postgres address/);
   assert.match(f({ 'knexfile.js': '', '.env': 'DATABASE_URL=postgres://a:b@db-in-docker:5432/x' }), /"db-in-docker" looks like a container name/);
+  assert.match(f({ 'knexfile.js': '', '.env.example': 'KEY=', '.env': 'A=1' }), /KEY[^]*Database not checked/); // also when something else is missing
   assert.match(f({}), /Database not checked: upfirst doesn't know the tool that made migrations/);
   assert.match(f({ 'prisma/migrations/migration_lock.toml': '', 'node_modules/prisma/package.json': { version: '8.0.1' } }), /doesn't support Prisma 8 yet/);
 });

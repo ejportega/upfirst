@@ -50,7 +50,7 @@ function composeSetups({ app, root }) {
 
 // Asks Docker itself how it reads the files, so anything Docker understands works here too.
 function askCompose({ cwd, flags }) {
-  const r = spawnSync(`docker compose ${flags} config --format json`, { cwd, shell: true, encoding: 'utf8', maxBuffer: 1 << 26 });
+  const r = spawnSync(`docker compose ${flags} --profile "*" config --format json`, { cwd, shell: true, encoding: 'utf8', maxBuffer: 1 << 26 });
   if (r.status !== 0) return { error: r.stderr.trim().split('\n').at(-1) || 'docker compose failed' };
   const services = Object.entries(JSON.parse(r.stdout).services ?? {});
   return { services: services.flatMap(([name, s]) => (s.ports ?? []).map(p => ({ name, port: Number(p.published), inside: p.target }))) };

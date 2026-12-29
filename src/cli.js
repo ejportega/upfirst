@@ -28,14 +28,16 @@ const show = need => { for (const x of need) console.log([`  ${yellow('•')} ${
 const sum = r => {
   if (r.checked.length) console.log(green('✓ Ready') + dim(` (checked ${r.checked.join(', ')})`));
   else console.log(yellow('Nothing to check here') + dim(' (no package.json, .env.example or local services)'));
-  for (const text of r.notes) console.log(dim(`  ${text}`));
+  notes(r);
 };
+const notes = r => { for (const text of r.notes) console.log(dim(`  ${text}`)); };
 
 let now = await check(args);
 if (flag('--check')) {
   if (!now.need.length) { sum(now); process.exit(0); }
   console.log("What's missing:");
   show(now.need);
+  notes(now);
   process.exit(1);
 }
 if (now.need.length) await fix(); else sum(now);
@@ -58,7 +60,10 @@ async function fix() {
     for (const y of now.need) seen.add(y.say);
   }
   if (!now.need.length) sum(now);
-  else if (steps) { console.log('Still up to you:'); show(now.need.map(x => x.run ? { ...x, tell: [`To do it yourself: ${x.run}`] } : x)); }
+  else {
+    if (steps) { console.log('Still up to you:'); show(now.need.map(x => x.run ? { ...x, tell: [`To do it yourself: ${x.run}`] } : x)); }
+    notes(now);
+  }
 }
 
 async function yes(x) {
