@@ -71,7 +71,7 @@ footer{background:var(--green);color:#04140d}footer .in{display:flex;flex-wrap:w
 </style>
 </head>
 <body>
-<nav aria-label="Main"><b>upfirst</b><a href="#checks">What it checks</a><a href="#proof">Tested on real apps</a><a href="#use">How to use it</a><a href="#limits">Limits</a></nav>
+<nav aria-label="Main"><b>upfirst</b><a href="#checks">What it checks</a><a href="#proof">How it was tested</a><a href="#use">How to use it</a><a href="#limits">Limits</a></nav>
 
 <header class="hero">
   <div class="pitch">
@@ -109,14 +109,15 @@ footer{background:var(--green);color:#04140d}footer .in{display:flex;flex-wrap:w
 
 <section class="band proof" id="proof"><div class="in">
   <div>
-    <h2>On half of all working days, pulling the latest code meant an extra setup step</h2>
+    <h2>On one in three working days, pulling the latest code meant an extra setup step</h2>
     <div class="bars" id="bars"></div>
-    <p class="src">Measured from the public history of 10 open source apps over 1,375 working days, June to December 2026: Cal.com, Documenso, Formbricks, Langfuse, Papermark, Plane, Rallly, Trigger.dev, Twenty and Umami. A day can need more than one step. pnpm can already install packages by itself. Without packages for the pnpm apps, the total is 34%.</p>
+    <p class="src">Measured from the public history of 10 open source apps over 1,375 working days, June to December 2026: Cal.com, Documenso, Formbricks, Langfuse, Papermark, Plane, Rallly, Trigger.dev, Twenty and Umami. It varies a lot, from 3% of days at Cal.com to 91% at Twenty. A day can need more than one step. Packages only count for the apps that don't use pnpm, because pnpm can install them by itself.</p>
   </div>
   <div>
-    <p class="big">297 of 297</p>
-    <h3>real code updates checked correctly</h3>
-    <p style="margin-top:10px">We replayed updates from seven of these apps, with a database set up to match each day's code. upfirst named every missing setting and database change, and gave no false warnings when nothing was missing.</p>
+    <p class="big">132 of 132</p>
+    <h3>answers the same as Prisma's own</h3>
+    <p style="margin-top:10px">We moved through the history of seven of these apps and asked both Prisma and upfirst which database changes were missing, before and after applying them. The names were real and the changes themselves were left empty.</p>
+    <p style="margin-top:10px">In 12 other open source projects, we compared upfirst with what npm, pnpm, yarn and bun said or did. That found three mistakes, which are fixed.</p>
   </div>
 </div></section>
 
@@ -130,23 +131,23 @@ footer{background:var(--green);color:#04140d}footer .in{display:flex;flex-wrap:w
 </div></section>
 
 <section class="two" id="limits">
-  <div><h2>What it never does</h2><ul><li>Change a database that isn't on your computer</li><li>Change a local database with tables in it, unless you said yes to that database</li><li>Touch a database that looks like another project's</li><li>Overwrite a setting you already have</li><li>Stop another program</li><li>Send anything anywhere</li></ul></div>
-  <div><h2>What it can't help with</h2><ul><li>Bugs in the code</li><li>Secret keys, which only you can fill in. It lists them for you</li><li>Settings missing from <code>.env.example</code>, or kept in YAML files</li><li>Database changes on MySQL, SQLite or MongoDB</li><li>Apps that run inside a container, or in Kubernetes</li></ul></div>
+  <div><h2>What it never does</h2><ul><li>Change a database that isn't on your computer</li><li>Change a database with tables in it without asking you first</li><li>Touch a database that looks like another project's</li><li>Change your <code>.env</code> file</li><li>Stop another program</li><li>Send anything anywhere</li></ul></div>
+  <div><h2>What it can't help with</h2><ul><li>Bugs in the code</li><li>Secret keys, which only you can fill in. It lists them for you</li><li>Settings missing from <code>.env.example</code>, or kept in YAML files</li><li>Database changes on MySQL, SQLite or MongoDB, or with Prisma 8</li><li>Apps that run inside a container, or in Kubernetes</li></ul></div>
 </section>
 
 <footer class="band"><div class="in"><h2>Put it in front of the command you already use</h2><div class="r"><div class="cmd"><code>npx upfirst npm run dev</code><button type="button" id="copy2" data-copy>Copy</button></div><small>Free and open source under the MIT license. Preview: not on npm yet.</small></div></div></footer>
 
 <script>
 {
-const $=i=>document.getElementById(i),ok='<b>✓ Ready</b>\n\nShop is running on http://localhost:3000',go='Getting this app ready:\n';
+const $=i=>document.getElementById(i),ok='<b>✓ Ready</b> (checked packages, settings, services, database, port 3000)\n\nShop is running on http://localhost:3000',go='Getting this app ready:\n';
 // Recorded from a small sample app. Only the stack traces and npm's own lines are cut.
 const demo=[
-["Four things at once","<b>Error: Cannot find module 'stripe'</b>\nRequire stack:\n- /shop/server.js",go+"  • 1 package is missing or out of date (stripe)\n  • 1 new setting missing from .env: APP_URL\n  • cache (port 6379) is not running\n  • 1 database change has not been applied (02_refunds.js)\n→ npm install\n→ updated .env with 1 default\n→ docker compose -f compose.yml up -d --wait cache\n→ npx knex migrate:latest\n"+ok,"The error shows only the first problem. You would find the other three one restart at a time."],
-["A package","<b>Error: Cannot find module 'stripe'</b>\nRequire stack:\n- /shop/server.js",go+"  • 1 package is missing or out of date (stripe)\n→ npm install\n"+ok,"This error is clear enough. upfirst saves you the stop, the install and the restart."],
-["A setting","<b>TypeError: Invalid URL</b>\n    at new URL (node:internal/url:818:25)\n    at Object.&lt;anonymous&gt; (/shop/server.js:3:32)",go+"  • 1 new setting missing from .env: APP_URL\n→ updated .env with 1 default\n"+ok,"“Invalid URL” doesn't say which setting is missing, or that one is missing at all."],
-["Redis","<b>MaxRetriesPerRequestError: Reached the max retries per request limit (which is 0).</b> Refer to \"maxRetriesPerRequest\" option for details.",go+"  • cache (port 6379) is not running\n→ docker compose -f compose.yml up -d --wait cache\n"+ok,"The error never mentions that Redis is off."],
-["A database change","<b>error: select count(*) from \"refunds\" - relation \"refunds\" does not exist</b>",go+"  • 1 database change has not been applied (02_refunds.js)\n→ npx knex migrate:latest\n"+ok,"The error names a table. upfirst names the change you haven't applied. It asks first, unless you already said yes to this database."],
-["A free port","<b>Error: listen EADDRINUSE: address already in use 0.0.0.0:3000</b>",go+"  • This app is already running on port 3000\n    <i>To stop it: kill 15049</i>","It never stops another program. It tells you what has the port and gives you the command."]];
+["Three things at once","<b>Error: Cannot find module 'stripe'</b>\nRequire stack:\n- /shop/server.js",go+"  • 1 package is missing or out of date (stripe)\n  • cache (port 6379) is not running\n  • 1 database change has not been applied (02_refunds.js)\n→ npm install --no-save\n→ docker compose up -d --wait cache\nApply to shop on localhost:5432? [Y/n] y\n→ npx --no knex migrate:latest\n"+ok,"The error shows only the first problem. You would find the other two one restart at a time."],
+["A package","<b>Error: Cannot find module 'stripe'</b>\nRequire stack:\n- /shop/server.js",go+"  • 1 package is missing or out of date (stripe)\n→ npm install --no-save\n"+ok,"This error is clear enough. upfirst saves you the stop, the install and the restart."],
+["A setting","<b>TypeError: Invalid URL</b>\n    at new URL (node:internal/url:818:25)\n    at Object.&lt;anonymous&gt; (/shop/server.js:3:32)","Check this first:\n  • 1 setting in .env.example is not in your .env\n    <b>Add this line: APP_URL=http://localhost:3000</b>\n\nTypeError: Invalid URL","“Invalid URL” doesn't say which setting is missing. upfirst shows the line to add and leaves your .env file to you. The app still fails until you add it."],
+["Redis","<b>MaxRetriesPerRequestError: Reached the max retries per request limit (which is 0).</b> Refer to \"maxRetriesPerRequest\" option for details.",go+"  • cache (port 6379) is not running\n→ docker compose up -d --wait cache\n"+ok,"The error never mentions that Redis is off."],
+["A database change","<b>error: select count(*) from \"refunds\" - relation \"refunds\" does not exist</b>",go+"  • 1 database change has not been applied (02_refunds.js)\nApply to shop on localhost:5432? [Y/n] y\n→ npx --no knex migrate:latest\n"+ok,"The error names a table. upfirst names the change you haven't applied, and asks before it touches a database with tables in it."],
+["A free port","<b>Error: listen EADDRINUSE: address already in use 0.0.0.0:3000</b>","Check this first:\n  • This app is already running on port 3000\n    <b>To stop it: kill 26471</b>\n\nError: listen EADDRINUSE: address already in use 0.0.0.0:3000","The error doesn't say what has the port. upfirst does, and gives you the command. It never stops another program itself."]];
 $('tabs').innerHTML=demo.map((d,i)=>`<button type="button" role="tab" id="t${i}" aria-controls="panel">${d[0]}</button>`).join('');
 const show=n=>{demo.forEach((_,i)=>{const b=$('t'+i);b.setAttribute('aria-selected',i===n);b.tabIndex=i===n?0:-1});$('no').innerHTML='$ npm run dev\n\n'+demo[n][1];$('yes').innerHTML='$ npx upfirst npm run dev\n\n'+demo[n][2];$('why').textContent=demo[n][3];$('panel').setAttribute('aria-labelledby','t'+n)};
 demo.forEach((_,i)=>$('t'+i).addEventListener('click',()=>show(i)));
@@ -155,12 +156,12 @@ show(0);
 const L=['','What your project needs','What your computer has','What upfirst does'];
 $('facts').innerHTML=[
 ["Packages","The lockfile","What is installed in <code>node_modules</code>","Installs them"],
-["Settings","<code>.env.example</code>","Your <code>.env</code> files","Adds new ones that have a default, and lists the ones you must fill in"],
+["Settings","<code>.env.example</code>","Your <code>.env</code> files","Shows you the lines to add. It never edits the file"],
 ["Services","Local addresses in your <code>.env</code>","Whether anything answers there","Starts that service from your Docker Compose file"],
-["Database","The migration files","The changes your database has already applied","Runs your migration tool"],
+["Database","The migration files","The changes your database has already applied","Runs your migration tool, and asks first if there are tables in it"],
 ["Port","The port your app will use","Whether something is already using it","Tells you what it is and how to stop it"],
 ["Node","<code>engines</code> or <code>.nvmrc</code>","The version you are running","Tells you which version to switch to"]].map(r=>`<tr>${r.map((c,i)=>`<td data-l="${L[i]}">${c}</td>`).join('')}</tr>`).join('');
-$('bars').innerHTML=[["Any extra step",51],["Packages",45],["Database",21],["Settings",4],["Node version",4]].map(([k,n],i)=>`<div${i?'':' class="top"'}>${k}<span style="--n:${n}">${n}%</span></div>`).join('');
+$('bars').innerHTML=[["Any extra step",34],["Database",21],["Packages",14],["Settings",4],["Node version",4]].map(([k,n],i)=>`<div${i?'':' class="top"'}>${k}<span style="--n:${n}">${n}%</span></div>`).join('');
 document.querySelectorAll('[data-copy]').forEach(b=>b.addEventListener('click',async()=>{const c=b.previousElementSibling;try{await navigator.clipboard.writeText(c.textContent);b.textContent='Copied'}catch{getSelection().selectAllChildren(c);b.textContent='Selected'}setTimeout(()=>b.textContent='Copy',1600)}));
 }
 </script>
