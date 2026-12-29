@@ -18,6 +18,8 @@ Apply to myapp on localhost:5432? [Y/n] y
 ✓ Ready (checked packages, settings, services, database, port 3000)
 ```
 
+Not using bun? `npx upfirst npm run dev` works the same way.
+
 Then your command runs as usual. If nothing is missing, you only see the `✓ Ready` line.
 
 **Not on npm yet**, so `bunx upfirst` doesn't work today. To try it now, clone this repo, run `bun install` in it, then use `node /path/to/upfirst/src/cli.js bun run dev` in your own project.
