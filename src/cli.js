@@ -3,7 +3,9 @@ import os from 'node:os';
 import readline from 'node:readline/promises';
 import { spawn, spawnSync } from 'node:child_process';
 import { check } from './check.js';
-import { json } from './project.js';
+import { json, findProject } from './project.js';
+import { installStarted, installFinished } from './packages.js';
+import { otherNode } from './node.js';
 
 const HELP = `upfirst gets your project ready, then starts it.
 
@@ -78,15 +80,20 @@ async function yes(x) {
 }
 
 // Runs one step and shows its output live.
-async function run({ run, cwd, env }) {
+async function run({ kind, run, cwd, env }) {
+  if (kind === 'packages') installStarted(cwd);
   const child = spawn(run, { shell: true, cwd, env: { ...env, ...process.env }, stdio: 'inherit' });
-  const wait = () => {}; // Ctrl+C reaches the step too, so let it stop first
+  let stopped = false;
+  const wait = () => { stopped = true; }; // Ctrl+C reaches the step too, so let it stop first
   process.on('SIGINT', wait);
   const [code, signal] = await new Promise(done => child.on('close', (...how) => done(how)));
   process.off('SIGINT', wait);
-  if (code === 0) return;
-  const stopped = signal === 'SIGINT' || code === 130, noDocker = /^docker/.test(run) && spawnSync('docker', ['info'], { stdio: 'ignore' }).status !== 0;
+  if (code === 0 && !stopped) { if (kind === 'packages') installFinished(cwd); return; } // pnpm 9 says 0 even when it was stopped
+  stopped ||= signal === 'SIGINT' || code === 130;
+  const noDocker = /^docker/.test(run) && spawnSync('docker', ['info'], { stdio: 'ignore' }).status !== 0;
   console.log(yellow(stopped ? '\nYou stopped it, so your app was not started.' : noDocker ? '\nDocker is not running, or not installed. Start it, then run this again.' : '\nThat step failed, so your app was not started.'));
+  const other = /^docker/.test(run) ? null : otherNode(findProject(process.cwd()));
+  if (other) console.log(`${stopped ? 'If it was stuck, Node may be the reason' : 'Node may be the reason'}: ${other.file} uses Node ${other.version}, and you have ${process.versions.node.split('.')[0]}.`);
   process.exit(stopped ? 130 : 1);
 }
 

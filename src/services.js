@@ -15,7 +15,7 @@ export const answers = (host, port) => new Promise(done => {
 export const OWN_ADDRESS = /^(\w+_)?(APP|WEBAPP|WEB|SITE|WEBSITE|BASE|NEXTAUTH|AUTH|SERVER)_?(URL|ORIGIN)$/;
 
 const USUAL_PORT = { postgres: 5432, postgresql: 5432, redis: 6379, rediss: 6379, mysql: 3306, mariadb: 3306, mongodb: 27017, amqp: 5672, nats: 4222, clickhouse: 9000 };
-const HOST_SETTINGS = { REDIS: 6379, VALKEY: 6379, POSTGRES: 5432, PG: 5432, MYSQL: 3306, MONGO: 27017, SMTP: 1025 };
+const HOST_SETTINGS = { REDIS: 6379, VALKEY: 6379, POSTGRES: 5432, PG: 5432, MYSQL: 3306, MONGO: 27017, SMTP: 1025, MINIO: 9000, S3: 0 }; // S3 can be several things, so it has no usual port
 
 // The ports that databases, caches, queues, storage and mail catchers use inside their container.
 // Only these are started, so upfirst can't start a second copy of the app you are about to run.
@@ -31,8 +31,8 @@ export function addresses(vars) {
     const usual = USUAL_PORT[m[1].toLowerCase()];
     if (usual || !(name in process.env)) add(name, m[2], Number(m[3] ?? usual ?? 0), Boolean(usual)); // a web address in the terminal is often a proxy, not a service
   }
-  for (const [name, value] of Object.entries(vars)) { // such as REDIS_HOST and REDIS_PORT
-    const start = name.match(/^(.+_|PG)HOST$/)?.[1], kind = start && Object.keys(HOST_SETTINGS).find(k => start.split('_').includes(k));
+  for (const [name, value] of Object.entries(vars)) { // such as REDIS_HOST and REDIS_PORT, or S3_ENDPOINT and S3_PORT
+    const start = name.match(/^(.+_|PG)(?:HOST|ENDPOINT)$/)?.[1], kind = start && Object.keys(HOST_SETTINGS).find(k => start.split('_').includes(k));
     if (kind) add(name, value, Number(vars[start + 'PORT'] ?? HOST_SETTINGS[kind]), kind !== 'SMTP');
   }
   return [...found.values()];

@@ -9,7 +9,8 @@ import { check } from '../src/check.js';
 import { unfold, plainText } from '../src/project.js';
 import { parse, expand } from '../src/env.js';
 import { addresses, isLocal } from '../src/services.js';
-import { fits, node } from '../src/node.js';
+import { fits, node, otherNode } from '../src/node.js';
+import { installStarted, installFinished } from '../src/packages.js';
 import { appPort, port } from '../src/port.js';
 
 const CLI = path.resolve(import.meta.dirname, '../src/cli.js');
@@ -64,6 +65,35 @@ test('npm: an install that was cut off is noticed, and started over', async () =
   assert.deepEqual([x.say, x.run], ['The last npm install did not finish', 'npm ci']);
 });
 
+test('pnpm and yarn: an install that was cut off is noticed', async () => {
+  const files = { 'package.json': { dependencies: { a: '^1.0.0' } }, 'node_modules/a/package.json': { version: '1.0.0' } };
+  const yarn1 = 'a@^1.0.0:\n  version "1.0.0"\n  resolved "https://x/a-1.0.0.tgz"\n';
+  const cases = [
+    [{ 'pnpm-lock.yaml': pnpm('1.0.0'), 'node_modules/.pnpm/lock.yaml': pnpm('1.0.0') }, 'pnpm', 'pnpm install --frozen-lockfile'],
+    [{ 'yarn.lock': yarn1 }, 'yarn', 'yarn install --frozen-lockfile'],
+    [{ 'yarn.lock': yarn4(''), '.yarnrc.yml': 'nodeLinker: node-modules\n' }, 'yarn', 'yarn install --immutable'],
+  ];
+  for (const [more, pm, run] of cases) {
+    const [x] = await need(app({ ...files, ...more }));
+    assert.deepEqual([x?.say, x?.run], [`The last ${pm} install did not finish`, run]);
+  }
+  assert.deepEqual(await need(app({ ...files, 'yarn.lock': yarn1, 'node_modules/.package-lock.json': {} })), [], 'installed with npm instead');
+});
+
+test('bun: an install that upfirst started is remembered until one finishes', async () => {
+  const dir = app({ 'package.json': { dependencies: { a: '1.0.0' } }, 'bun.lock': { packages: { a: ['a@1.0.0', '', {}, ''] } }, 'node_modules/a/package.json': { version: '1.0.0' } });
+  assert.deepEqual(await need(dir), []);
+  installStarted(dir);
+  const [x] = await need(dir);
+  assert.deepEqual([x.say, x.run], ['The last bun install did not finish', 'bun install --frozen-lockfile --force']);
+  installFinished(dir);
+  assert.deepEqual(await need(dir), []);
+  const old = app({ 'package.json': { dependencies: { a: '^1.0.0' } }, 'pnpm-lock.yaml': pnpm('1.0.0'), 'node_modules/.pnpm/lock.yaml': pnpm('1.0.0'), 'node_modules/.modules.yaml': '', 'node_modules/a/package.json': {} });
+  installStarted(old);
+  assert.equal((await need(old))[0].run, 'pnpm install --frozen-lockfile && pnpm rebuild', 'pnpm 9 skips the missed setup steps without it');
+  installFinished(old);
+});
+
 test('a package that is in package.json but not on disk is missing, whatever the lockfile says', async () => {
   const files = npm('1.0.0', '1.0.0');
   files['package.json'].dependencies.b = '1.0.0';
@@ -74,7 +104,7 @@ test('a package that is in package.json but not on disk is missing, whatever the
 
 const pnpm = (version, extra = '') => `lockfileVersion: '9.0'\n\nimporters:\n\n  .:\n    dependencies:\n      a:\n        specifier: ^1.0.0\n        version: ${version}\n\npackages:\n\n  a@${version}:\n    resolution: {integrity: x}\n${extra}`;
 test('pnpm: an old version is noticed, and pnpm\'s own tools in the lockfile are not', async () => {
-  const f = (want, got) => app({ 'package.json': { dependencies: { a: '^1.0.0' } }, 'pnpm-lock.yaml': want, 'node_modules/.pnpm/lock.yaml': got, 'node_modules/a/package.json': {} });
+  const f = (want, got) => app({ 'package.json': { dependencies: { a: '^1.0.0' } }, 'pnpm-lock.yaml': want, 'node_modules/.pnpm/lock.yaml': got, 'node_modules/.modules.yaml': '', 'node_modules/a/package.json': {} });
   assert.match((await need(f(pnpm('1.1.0'), pnpm('1.0.0'))))[0].say, /\(a\)/);
   assert.deepEqual(await need(f(`---\npackages:\n\n  pnpm@11.0.0:\n    resolution: {}\n---\n${pnpm('1.0.0')}`, `---\n${pnpm('1.0.0')}`)), []);
 });
@@ -194,6 +224,14 @@ test('services: only addresses on this computer, with the usual port when none i
   assert.ok(isLocal('127.0.0.1') && isLocal('[::1]') && !isLocal('localhost.example.com') && !isLocal('10.0.0.5'));
 });
 
+test('services: file storage with its address in two settings is found', () => {
+  const ports = vars => addresses(vars).map(a => a.port);
+  assert.deepEqual(ports({ S3_ENDPOINT: 'localhost', S3_PORT: '9000' }), [9000]);
+  assert.deepEqual(ports({ MINIO_ENDPOINT: 'localhost' }), [9000]);
+  assert.deepEqual(ports({ S3_ENDPOINT: 'localhost' }), [], 'no port, so no guess');
+  assert.deepEqual(ports({ S3_ENDPOINT: 's3.amazonaws.com', S3_PORT: '443' }), []);
+});
+
 test('services: a running one is left alone', async () => {
   const server = net.createServer(c => c.on('error', () => {})).listen(0, '127.0.0.1');
   await new Promise(done => server.on('listening', done));
@@ -231,6 +269,17 @@ test('node: a pinned version is only a problem when the range does not allow you
 });
 
 // ---------- port
+
+test('node: when a step fails, it points to the version the project uses itself', () => {
+  const other = files => { const dir = app(files); return otherNode({ app: dir, root: dir }, '26.1.0'); };
+  assert.deepEqual(other({ 'docker/Dockerfile': 'FROM node:24-alpine3.23 AS base\n' }), { version: '24', file: path.join('docker', 'Dockerfile') });
+  assert.deepEqual(other({ '.nvmrc': 'v22.1.0\n', Dockerfile: 'FROM node:24\n' }), { version: '22', file: '.nvmrc' });
+  assert.equal(other({ Dockerfile: 'FROM node:26\n' }), null);
+  assert.equal(other({ Dockerfile: 'FROM nginx:24\n' }), null);
+  const failed = upfirst(app({ 'package.json': { dependencies: { a: 'file:./gone.tgz' } }, Dockerfile: 'FROM node:1\n' }), '--yes', ...say('app'));
+  assert.match(failed.out, /Node may be the reason: Dockerfile uses Node 1, and you have/);
+  assert.equal(failed.code, 1);
+});
 
 test('port: found in the script, the tool\'s config, PORT or the app\'s address, and never guessed', () => {
   const dir = app({ 'vite.config.ts': 'export default { server: { port: 3999 } }', 'package.json': { scripts: { dev: 'npm run codegen && npm run web', codegen: 'x', web: 'next dev -p 3100', plain: 'next dev', vite: 'vite', start: 'node server.js', test: 'vitest', build: 'vite build' } } });

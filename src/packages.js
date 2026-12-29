@@ -1,4 +1,7 @@
+import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
+import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { has, read, json, list } from './project.js';
 
@@ -24,16 +27,37 @@ export function packages({ app, root, lock, pm }) {
     const uses = own.workspaces || has(path.join(root, 'pnpm-workspace.yaml')) || Object.keys({ ...own.dependencies, ...own.devDependencies }).length;
     return uses ? need('Packages are not installed') : { checked: 'packages' };
   }
-  // npm writes its record last, so without one the install was cut off. Only "npm ci" starts over and runs the setup steps that were missed.
-  if (pm === 'npm' && lock && !has(path.join(root, 'node_modules/.package-lock.json')) && Object.keys(json(lock)?.packages ?? {}).some(where => where.includes('node_modules/'))) {
-    return need('The last npm install did not finish', 'npm ci');
-  }
+  if (lock && cutOff(root, pm, text)) return need(`The last ${pm} install did not finish`, again(root, pm, run));
   const old = [...new Set([...absent(app, root), ...absent(root, root), ...(text ? outdated[pm](root, text) : [])])];
   if (!old.length) return { checked: 'packages' };
   const names = old.filter(Boolean);
   if (!names.length) return need('Packages are out of date');
   return need(`${names.length} package${names.length > 1 ? 's are' : ' is'} missing or out of date (${names.slice(0, 3).join(', ')}${names.length > 3 ? ', …' : ''})`);
 }
+
+// npm, pnpm and yarn write a record at the end of an install, so without one it was cut off.
+function cutOff(root, pm, text) {
+  const inside = file => has(path.join(root, 'node_modules', file));
+  if (has(startedNote(root)) && !inside('.package-lock.json') && !inside('.yarn-integrity')) return true;
+  if (pm === 'npm') return !inside('.package-lock.json') && /"(\S*\/)?node_modules\/[^"]+": *\{/.test(text ?? '');
+  if (pm === 'pnpm') return inside('.pnpm') && !inside('.modules.yaml');
+  if (pm !== 'yarn' || inside('.package-lock.json') || inside('.pnpm')) return false; // installed with something else
+  if (!/^__metadata:/m.test(text ?? '')) return !inside('.yarn-integrity') && /^ {2}resolved /m.test(text ?? '');
+  return !inside('.yarn-state.yml') && /^nodeLinker: *["']?node-modules\b/m.test(read(path.join(root, '.yarnrc.yml')) ?? '');
+}
+
+// The command that also runs the setup steps that were missed. A normal install skips those in npm, bun and older pnpm.
+function again(root, pm, run) {
+  if (pm === 'npm') return 'npm ci';
+  if (pm === 'bun') return `${run} --force`;
+  return pm === 'pnpm' && has(path.join(root, 'node_modules/.modules.yaml')) ? `${run} && pnpm rebuild${has(path.join(root, 'pnpm-workspace.yaml')) ? ' -r' : ''}` : run;
+}
+
+// Some installs leave no sign that they were cut off, so upfirst keeps a note while one that it started is running.
+// It is outside the project, because yarn empties node_modules. "wx" never writes through a link that someone else put there.
+const startedNote = root => path.join(os.tmpdir(), `upfirst-${createHash('sha256').update(root).digest('hex').slice(0, 16)}`);
+export const installStarted = root => { try { fs.writeFileSync(startedNote(root), '', { flag: 'wx' }); } catch {} };
+export const installFinished = root => { try { fs.unlinkSync(startedNote(root)); } catch {} };
 
 // Packages named in package.json that are simply not there, whatever the lockfile says.
 function absent(dir, root) {

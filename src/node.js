@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { read, json } from './project.js';
+import { read, json, list } from './project.js';
 
 // Does this version fit a range such as ">=22.12.0", "^22.11 || >=24" or "22.x"?
 // Anything unusual counts as a yes, so it can't cause a false warning.
@@ -23,6 +23,17 @@ export function fits(range, version) {
   };
   if (/ - /.test(range)) return true;
   return range.split('||').some(option => option.replace(/([<>=^~])\s+/g, '$1').trim().split(/\s+/).every(part => !part || one(part)));
+}
+
+// The Node version that the project's own files use, when it isn't yours. It is only a hint for when a step fails.
+export function otherNode({ app, root }, have = process.versions.node) {
+  const files = [app, root].flatMap(dir => ['.nvmrc', '.node-version'].map(file => path.join(dir, file)));
+  for (const dir of [app, root, path.join(root, 'docker')]) files.push(...list(dir).filter(e => /^Dockerfile\b|\.Dockerfile$/i.test(e.name)).map(e => path.join(dir, e.name)));
+  for (const file of files) {
+    const version = read(file)?.match(/Dockerfile/i.test(path.basename(file)) ? /^FROM\s+(?:--platform=\S+\s+)?(?:\S+\/)?node:(\d+)/mi : /^\s*v?(\d+)/)?.[1];
+    if (version) return version === have.split('.')[0] ? null : { version, file: path.relative(root, file) };
+  }
+  return null;
 }
 
 export function node({ app, root }, have = process.versions.node) {
