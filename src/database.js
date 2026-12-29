@@ -126,7 +126,7 @@ async function one({ root, pm }, dir, varsFor, options, only) {
     const gone = tool.strict && order.filter(name => !known.has(plain(name)));
     if (gone?.length) return { checked: 'database', need: [{ kind: 'database', say, tell: [`${tool.name} won't apply it, because ${gone[0]} was applied before and is not in this branch`, `Switch to the branch that has it and undo it there: ${EXEC[pm]} knex migrate:rollback`] }] };
     if (!mine) return { checked: 'database', notes, need: [...need, { kind: 'database', say, tell: [`This database is on ${url.hostname}, not on your computer, so upfirst won't change it`, `To do it yourself: ${run}`] }] };
-    return { checked: 'database', notes, need: [...need, { kind: 'database', say, run, cwd: options.command ? root : home, env: Object.fromEntries([setting, ...named.filter(n => isLocal(hostOf(vars[n])))].map(n => [n, vars[n]])), ask: state.used && `Apply to ${name} on ${where}?` }] };
+    return { checked: 'database', notes, need: [...need, { kind: 'database', say, run, cwd: options.command ? root : home, env: Object.fromEntries([setting, ...named.filter(n => isLocal(hostOf(vars[n])))].map(n => [n, vars[n]])), on: `${name} at ${where}` }] };
   } catch (error) { return note(error.message); } finally { await db.end().catch(() => {}); }
 }
 

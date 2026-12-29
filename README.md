@@ -21,7 +21,7 @@ $ bun run dev
 error: column "team_id" does not exist
 ```
 
-With upfirst, you run one command. It finds all three problems, fixes them, then starts your app:
+With upfirst, you run one command. It finds all three problems, asks before each fix, then starts your app:
 
 ```
 $ upfirst bun run dev
@@ -29,10 +29,9 @@ Getting this app ready:
   • 1 package is missing or out of date (zod)
   • redis (port 6379) is not running
   • 1 database change has not been applied (0001_add_teams)
-→ bun install --frozen-lockfile
-→ docker compose up -d --wait redis
-Apply to myapp on localhost:5432? [Y/n] y
-→ bunx --no-install drizzle-kit migrate
+Run bun install --frozen-lockfile? [Y/n] y
+Run docker compose up -d --wait redis? [Y/n] y
+Run bunx --no-install drizzle-kit migrate on myapp at localhost:5432? [Y/n] y
 ✓ Ready (checked packages, settings, services, database)
 Listening on http://localhost:3000
 ```
@@ -61,14 +60,14 @@ Then put `upfirst` in front of the command you use in your own project: `upfirst
 - **Port:** if another program is using your app's port, shows the command to stop it.
 - **Node:** tells you if the project needs a different version.
 
-It never edits your `.env`, stops another program or changes a database that isn't on `localhost`. It asks before it changes a database that already has tables.
+It asks before every command it runs. It never edits your `.env`, stops another program or changes a database that isn't on `localhost`.
 
 ## Options
 
 ```
 upfirst           check and fix, without starting anything
 upfirst --check   only show what is missing
-upfirst --yes     don't ask before changing the database
+upfirst --yes     fix without asking, for scripts
 ```
 
 To skip a check or use your own migration command, add this to `package.json`:

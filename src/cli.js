@@ -11,7 +11,7 @@ const HELP = `upfirst gets your project ready, then starts it.
   upfirst                 check and fix, without starting anything
   upfirst --check         only look, change nothing (exit code 1 if something is missing)
 
-  --yes                   apply database changes without asking
+  --yes                   fix without asking, for scripts
   --version, --help`;
 
 const args = process.argv.slice(2), flags = new Set();
@@ -50,8 +50,7 @@ async function fix() {
   const seen = new Set(now.need.map(x => x.say)), left = new Set();
   let steps = 0;
   for (let x; (x = now.need.find(x => x.run && !left.has(x.say)));) { // one step at a time, because each can reveal the next
-    if (x.ask && !flag('--yes', '-y') && !await yes(x)) { left.add(x.say); continue; }
-    console.log(`${green('→')} ${x.run}`);
+    if (!await yes(x)) { left.add(x.say); continue; }
     await run(x);
     steps++;
     now = await check(args, { wait: x.kind === 'services' ? 30_000 : 0 });
@@ -66,25 +65,32 @@ async function fix() {
   }
 }
 
+// Nothing runs without a yes.
 async function yes(x) {
-  if (!process.stdin.isTTY) { console.log(dim(`    Not applied, because nobody is here to say yes. To do it yourself: ${x.run}`)); return false; }
+  if (flag('--yes', '-y') || !process.stdin.isTTY) console.log(`${green('→')} ${x.run}`);
+  if (flag('--yes', '-y')) return true;
+  if (!process.stdin.isTTY) { console.log(dim('  Not run, because nobody is here to say yes. Use --yes to run it anyway')); return false; }
   const ui = readline.createInterface({ input: process.stdin, output: process.stdout });
-  const answer = await ui.question(`${x.ask} [Y/n] `);
+  ui.on('SIGINT', () => { console.log(); process.exit(130); });
+  const answer = await Promise.race([ui.question(`Run ${green(x.run)}${x.on ? ` on ${x.on}` : ''}? [Y/n] `), new Promise(done => ui.on('close', () => done('n')))]); // Ctrl+D is a no
   ui.close();
   return !/^n/i.test(answer.trim());
 }
 
-// Runs one step. Its output stays hidden while it is quick, and shows when it takes long or fails.
+// Runs one step. It shows how long it has been running, and its output only when it fails.
 async function run({ run, cwd, env }) {
-  let held = '', live = false;
-  const child = spawn(run, { shell: true, cwd, env: { ...env, ...process.env }, stdio: ['ignore', 'pipe', 'pipe'] });
-  const timer = setTimeout(() => { live = true; process.stdout.write(held); held = ''; }, 8000);
-  for (const stream of [child.stdout, child.stderr]) stream.on('data', data => { if (live) process.stdout.write(data); else held += data; });
+  let output = '';
+  const started = Date.now(), child = spawn(run, { shell: true, cwd, env: { ...env, ...process.env }, stdio: ['ignore', 'pipe', 'pipe'] });
+  const clock = process.stdout.isTTY && setInterval(() => {
+    const s = Math.round((Date.now() - started) / 1000);
+    process.stdout.write(`\r\x1b[K  ${dim(`Running for ${s < 60 ? '' : `${Math.floor(s / 60)}m `}${s % 60}s`)}`);
+  }, 1000);
+  for (const stream of [child.stdout, child.stderr]) stream.on('data', data => { output += data; });
   const code = await new Promise(done => child.on('close', done));
-  clearTimeout(timer);
+  if (clock) { clearInterval(clock); process.stdout.write('\r\x1b[K'); }
   if (code === 0) return;
-  if (/^docker/.test(run) && /docker (daemon|api|desktop)|docker\.sock|docker: (command )?not found/i.test(held)) console.log(yellow('Docker is not running, or not installed. Start it, then run this again.'));
-  else console.log(`${held.trim()}\n\n${yellow('That step failed, so your app was not started.')}`);
+  if (/^docker/.test(run) && /docker (daemon|api|desktop)|docker\.sock|docker: (command )?not found/i.test(output)) console.log(yellow('Docker is not running, or not installed. Start it, then run this again.'));
+  else console.log(`${output.trim()}\n\n${yellow('That step failed, so your app was not started.')}`);
   process.exit(1);
 }
 

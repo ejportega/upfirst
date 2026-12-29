@@ -269,14 +269,20 @@ test('--check changes nothing and fails when something is missing', () => {
 
 test('it fixes, says what is left, runs your command and passes on its exit code', () => {
   const dir = app({ 'package.json': { dependencies: { tiny: 'file:./tiny' } }, 'tiny/package.json': { name: 'tiny', version: '1.0.0' }, '.env.example': 'A=1\n', '.env': '' });
-  const r = upfirst(dir, process.execPath, '-e', 'console.log("app"); process.exit(7)');
+  const r = upfirst(dir, '--yes', process.execPath, '-e', 'console.log("app"); process.exit(7)');
   assert.equal(r.code, 7);
   assert.match(r.out, /→ npm install --no-save[\s\S]*Still up to you:\n {2}• 1 setting in \.env\.example is not in your \.env\n +Add this line: A=1\napp\n$/);
   assert.ok(!fs.existsSync(path.join(dir, 'package-lock.json')));
 });
 
+test('nothing runs without a yes, and the app still starts', () => {
+  const dir = app({ 'package.json': { dependencies: { tiny: 'file:./tiny' } }, 'tiny/package.json': { name: 'tiny', version: '1.0.0' } });
+  assert.match(upfirst(dir, ...say('app')).out, /→ npm install[^\n]*\n {2}Not run, because nobody is here to say yes\. Use --yes to run it anyway\napp\n$/);
+  assert.ok(!fs.existsSync(path.join(dir, 'node_modules')));
+});
+
 test('a failed step stops before the app starts', () => {
-  const r = upfirst(app({ 'package.json': { dependencies: { a: 'file:./nowhere/a.tgz' } } }), ...say('APP STARTED'));
+  const r = upfirst(app({ 'package.json': { dependencies: { a: 'file:./nowhere/a.tgz' } } }), '--yes', ...say('APP STARTED'));
   assert.equal(r.code, 1);
   assert.doesNotMatch(r.out, /APP STARTED/);
 });
@@ -313,7 +319,6 @@ test('database', { skip: !DB && 'set UPFIRST_TEST_DB to run these' }, async t =>
   await t.test('an empty database needs every change, and has nothing to lose', async () => {
     const [x] = await need(app(knex));
     assert.match(x.say, /2 database changes have not been applied \(1_a\.js, 2_b\.js\)/);
-    assert.ok(!x.ask);
   });
   await t.test('tables made another way are left alone', async () => {
     await db.query('create table orders(id int)');
@@ -328,8 +333,7 @@ test('database', { skip: !DB && 'set UPFIRST_TEST_DB to run these' }, async t =>
   await t.test('a database with tables in it is not changed without a yes', () => {
     const r = upfirst(app(knex));
     assert.equal(r.code, 1);
-    assert.match(r.out, /Not applied, because nobody is here to say yes\. To do it yourself: npx --no knex migrate:latest/);
-    assert.doesNotMatch(r.out, /→/);
+    assert.match(r.out, /→ npx --no knex migrate:latest\n {2}Not run, because nobody is here to say yes/);
   });
   await t.test('a database that does not exist is explained', async () => {
     const [x] = await need(app({ ...knex, '.env': `DATABASE_URL=${url.replace(name, 'not_there')}` }));
