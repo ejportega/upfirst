@@ -8,6 +8,8 @@ import { spawnSync } from 'node:child_process';
 import { check } from '../src/check.js';
 import { parse, addEnv } from '../src/env.js';
 import { services, addresses, local } from '../src/services.js';
+import { fits, node } from '../src/node.js';
+import { appPort, port } from '../src/port.js';
 
 const CLI = path.resolve(import.meta.dirname, '../src/cli.js'), DB = process.env.UPFIRST_TEST_DB; // such as postgres://me:pw@localhost:5432/postgres
 for (const k of ['DATABASE_URL', 'REDIS_URL']) delete process.env[k];
@@ -99,6 +101,29 @@ test('a failed step stops before the app starts', () => {
   assert.equal(r.code, 1); assert.doesNotMatch(r.out, /APP STARTED/);
 });
 
+test('node: reads the version range the way npm does', () => {
+  for (const r of ['>=22', '>= 22.19.0', '22', '22.x', '^22.11 || ^24 || >=26', '~22.24', '>=20 <23', '*', 'lts/*', '20 - 22']) assert.ok(fits(r, '22.24.0'), r);
+  for (const r of ['>=24', '24', '^22.25.0', '^20.1.0 || >=24', '>=26.0.0 <27', '<22', '~22.23', '>22']) assert.ok(!fits(r, '22.24.0'), r);
+});
+
+test('node: a pinned version is only a problem when the range does not allow yours', () => {
+  const f = (engines, rc) => { const root = app({ 'package.json': { engines }, ...(rc && { '.nvmrc': rc }) }); return node({ root }, root, '22.24.0').map(x => x.tell); };
+  assert.deepEqual([f({ node: '>=22' }, '24'), f({ node: '>=24' }), f(undefined, 'v26.15.1'), f({}, 'lts/*')], [[], ['Switch with: nvm install 24'], ['Switch with: nvm install 26'], []]);
+});
+
+test('port: found in the script, the framework, PORT or the app address, and never guessed', () => {
+  const dir = app({ 'package.json': { scripts: { dev: 'npm run codegen && npm run web', codegen: 'x', web: 'next dev -p 3100', plain: 'next dev', api: 'node server.js', build: 'vite build' } } }), p = (args, vars = {}) => appPort(args.split(' '), dir, vars);
+  assert.deepEqual([p('npm run web'), p('pnpm plain'), p('npm run api', { PORT: '8080' }), p('npm run api', { APP_URL: 'http://localhost:4000' })], [3100, 3000, 8080, 4000]);
+  assert.deepEqual([p('npm run api'), p('npm run build'), p('npm run api', { STRIPE_URL: 'http://localhost:4000', APP_URL: 'https://example.com' })], [null, null, null]);
+});
+
+test('port: says what is using it and how to stop it, and leaves it running', async () => {
+  const s = net.createServer(c => c.on('error', () => {})).listen(0); await new Promise(r => s.on('listening', r)); const n = s.address().port;
+  const x = await port(['node', 'x.js', '--port', String(n)], os.tmpdir(), {}); assert.match(x.say, new RegExp(`^Port ${n} is`)); assert.ok(x.tell && !x.run); assert.ok(s.listening);
+  if (!spawnSync('lsof', ['-v']).error) assert.equal(x.tell, `To stop it: kill ${process.pid}`);
+  assert.equal(await port(['node', 'x.js', '--port', '1'], os.tmpdir(), {}), null); s.close();
+});
+
 test('"skip" in package.json turns a check off', async () => assert.deepEqual(
   await kinds(app({ 'package.json': { upfirst: { skip: ['env'] } }, '.env.example': 'A=1' })), []));
 
@@ -117,6 +142,7 @@ test('database', { skip: !DB && 'set UPFIRST_TEST_DB to run these' }, async t =>
   await t.test('tables made another way are left alone', async () => { await db.query('create table orders(id int)'); const [x, ...rest] = await check(app(knex)); assert.ok(x.note && !x.run); assert.equal(rest.length, 0); });
   await t.test('only the new change is reported', async () => { await db.query("create table knex_migrations(name text); insert into knex_migrations values ('1_a.js')"); assert.deepEqual((await check(app(knex)))[0].names, ['2_b.js']); });
   await t.test('without a yes, a database with tables in it is not changed', () => { const r = upfirst(app(knex)); assert.equal(r.code, 1); assert.match(r.out, /Not applied/); assert.doesNotMatch(r.out, /→/); });
+  await t.test("another project's database on the same address is never touched", () => { const { 'migrations/1_a.js': _, 'migrations/2_b.js': __, ...rest } = knex, r = upfirst(app({ ...rest, 'migrations/9_mine.js': '' }), '--yes'); assert.equal(r.code, 1); assert.match(r.out, /looks like another project's/); assert.doesNotMatch(r.out, /→/); });
   await t.test('Prisma: a failed or rolled back change is not applied', async () => {
     await db.query("create table _prisma_migrations(migration_name text, finished_at timestamptz, rolled_back_at timestamptz); insert into _prisma_migrations values ('1_a', now(), null), ('2_b', null, null)");
     const [x] = await check(app({ '.env': `MAIN_DB=${url}`, 'prisma/schema.prisma': 'datasource db {\n  provider = "postgresql"\n  url = env("MAIN_DB")\n}', 'prisma/migrations/migration_lock.toml': '', 'prisma/migrations/1_a/migration.sql': '', 'prisma/migrations/2_b/migration.sql': '' }));

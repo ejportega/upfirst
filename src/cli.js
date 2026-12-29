@@ -42,7 +42,7 @@ async function allowed({ id, name }) {
 }
 
 const cwd = process.cwd(); let notes = [], refused = false;
-const look = async () => { const all = await check(cwd); notes = all.filter(x => x.note); return all.filter(x => !x.note); };
+const look = async () => { const all = await check(cwd, args); notes = all.filter(x => x.note); return all.filter(x => !x.note); };
 const ready = (extra = '') => { console.log(green('✓ Ready') + dim(extra)); notes.forEach(x => console.log(dim(`  ${x.say}`))); };
 let need = await look();
 if (flags.has('--check')) { if (need.length) { console.log('Before this app can run:'); show(need); } else ready(); process.exit(need.length ? 1 : 0); }

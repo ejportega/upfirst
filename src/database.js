@@ -10,7 +10,7 @@ const TOOLS = [
   { name: 'Prisma', is: d => path.basename(d) === 'migrations' && has(path.join(d, 'migration_lock.toml')), files: d => list(d, f => has(path.join(d, f, 'migration.sql'))),
     table: '_prisma_migrations', sql: 'select migration_name n from _prisma_migrations where finished_at is not null and rolled_back_at is null', run: 'prisma migrate deploy', then: 'prisma generate', setup: /^(schema\.prisma|prisma\.config\.\w+)$/ },
   { name: 'Drizzle', is: d => has(path.join(d, 'meta/_journal.json')), files: d => json(path.join(d, 'meta/_journal.json')).entries.map(e => ({ n: e.tag, at: e.when })),
-    table: 'drizzle.__drizzle_migrations', sql: 'select max(created_at) at from drizzle.__drizzle_migrations', run: 'drizzle-kit migrate', setup: /^drizzle[\w.-]*\.config\.\w+$|^drizzle\.config\.\w+$/ },
+    table: 'drizzle.__drizzle_migrations', sql: 'select created_at at from drizzle.__drizzle_migrations', run: 'drizzle-kit migrate', setup: /^drizzle[\w.-]*\.config\.\w+$|^drizzle\.config\.\w+$/ },
   { name: 'Knex', is: d => path.basename(d) === 'migrations' && ['js', 'cjs', 'mjs', 'ts'].some(x => has(path.join(d, `../knexfile.${x}`))), files: d => list(d, f => /\.(c|m)?(js|ts)$/.test(f) && !f.endsWith('.d.ts')),
     table: 'knex_migrations', sql: 'select name n from knex_migrations', run: 'knex migrate:latest', setup: /^knexfile\.\w+$/ },
 ];
@@ -48,13 +48,16 @@ async function one({ root, pm }, dir, tool, config, varsFor, only) {
     const files = tool.files(dir), { rows: [{ there, used }] } = await db.query(`select to_regclass($1) is not null there, exists(select 1 from pg_class c join pg_namespace n on n.oid=c.relnamespace where c.relkind='r' and n.nspname not in ('pg_catalog','information_schema') and n.nspname !~ '^pg_') used`, [tool.table]);
     if (!there && used) return [note(`its tables were not made by ${tool.name}'s change files, so there is nothing to compare`)]; // such as "db push"
     const rows = there ? (await db.query(tool.sql)).rows : [];
-    const miss = tool.name === 'Drizzle' ? files.filter(f => f.at > Number(rows[0]?.at ?? 0)).map(f => f.n) : files.filter(f => !rows.some(r => r.n === f));
+    const done = new Set(rows.map(r => r.n ?? Number(r.at))), last = Math.max(0, ...rows.map(r => Number(r.at ?? 0)));
+    // Two projects often use the same address, such as localhost:5432. If nothing matches, this is most likely the other one's database.
+    if (rows.length && files.length && !files.some(f => done.has(f.n ? f.at : f))) return [{ kind: 'database', say: `The database at ${url.host}${url.pathname} looks like another project's: none of the ${rows.length} change${rows.length > 1 ? 's' : ''} applied to it ${rows.length > 1 ? 'are' : 'is'} in this project`, tell: `I won't touch it. Check ${pick} in your .env file, or stop the other project's database` }];
+    const miss = tool.name === 'Drizzle' ? files.filter(f => f.at > last).map(f => f.n) : files.filter(f => !done.has(f));
     if (!miss.length) return [];
-    let id = `${url.host}${url.pathname}`;
+    let id = url.host + url.pathname;
     try { id = (await db.query('select (select system_identifier from pg_control_system())::text || $1 || oid id from pg_database where datname=current_database()', ['/'])).rows[0].id; } catch { /* not allowed to ask the server for its id */ }
     const run = config.database ?? [tool.run, tool.then].filter(Boolean).map(c => `${EXEC[pm]} ${c}`).join(' && ');
     return [{ kind: 'database', names: miss, say: `${miss.length} database change${miss.length > 1 ? 's have' : ' has'} not been applied (${miss.slice(0, 2).join(', ')}${miss.length > 2 ? ', …' : ''})`,
-      ...(mine ? { run, cwd: config.database ? root : home, env: { [pick]: vars[pick] }, ask: used ? { id, name: `${url.pathname.slice(1) || 'database'} on ${url.hostname}:${port}` } : null } : { tell: `This database is on ${url.hostname}, not on your machine, so I won't change it. To do it yourself: ${run}` }) }];
-  } catch (e) { return [{ kind: 'database', say: `Could not check the database: ${e.message || e.code}`, tell: `Check ${pick} in your .env file` }]; }
+      ...(mine ? { run, cwd: config.database ? root : home, env: { [pick]: vars[pick] }, ask: used ? { id: `${id} ${root}`, name: `${url.pathname.slice(1) || 'database'} on ${url.hostname}:${port}` } : null } : { tell: `This database is on ${url.hostname}, not on your machine, so I won't change it. To do it yourself: ${run}` }) }];
+  } catch (e) { return [{ kind: 'database', say: `Could not check the database: ${e.message || e.code}`, tell: `Check ${pick} in your .env file${mine ? `, or see if another project's database is using port ${port}` : ''}` }]; }
   finally { await db.end().catch(() => {}); }
 }

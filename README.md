@@ -36,7 +36,8 @@ It compares what the project says it needs with what is really on your machine.
 | **Settings** | `.env.example` | `.env`, `.env.local` | adds new ones with a default, and lists the ones you must fill in |
 | **Services** | local addresses in your `.env` | does anything answer there? | starts that service from your Docker Compose file |
 | **Database** | migration files | the list your database keeps of applied changes | runs your migration tool |
-| **Node** | `.nvmrc`, `.node-version` | the version you are running | tells you |
+| **Port** | the port your app will use | is something already using it? | tells you what it is, where it runs and the command to stop it |
+| **Node** | `engines` in `package.json`, `.nvmrc` | the version you are running | tells you |
 
 It works with npm, pnpm, yarn and bun, with Prisma, Drizzle and Knex on Postgres, and in repos with several apps.
 
@@ -54,6 +55,8 @@ Prefer `npx upfirst npm run dev` over putting `upfirst` inside your `dev` script
 
 - **Change a database that isn't on your machine.** It tells you what is missing and stops there.
 - **Change a local database without asking.** It asks the first time, and remembers your answer for that database only. An empty database has nothing to lose, so it doesn't ask there.
+- **Touch another project's database.** Two projects often share an address such as `localhost:5432`. If none of the changes applied to a database are in this project, it leaves that database alone and tells you.
+- **Stop another program.** It gives you the command and leaves the choice to you.
 - **Overwrite a setting.** It only adds lines to `.env`.
 - **Start your app after a failed step.** It shows you the error instead.
 - **Send anything anywhere.** There is no account and no tracking.
@@ -68,6 +71,7 @@ Prefer `npx upfirst npm run dev` over putting `upfirst` inside your `dev` script
 - Database changes on MySQL, SQLite or MongoDB.
 - Projects that use `db push` instead of migration files.
 - Yarn Plug'n'Play packages.
+- A port your app picks in its own code. It looks in your script, `PORT`, your app's address in `.env` and the usual port of your framework.
 - Settings kept in YAML or other files. It reads `.env` files and your terminal, so tools that pass settings through the terminal work.
 - An app that runs inside a container itself, or in Kubernetes. It checks your computer, not the inside of the container.
 
@@ -86,7 +90,7 @@ In `package.json`, if you need them:
 }
 ```
 
-`skip` takes a check (`packages`, `env`, `services`, `database`, `node`), a setting name or a service name. `database` replaces the migration command.
+`skip` takes a check (`packages`, `env`, `services`, `database`, `port`, `node`), a setting name or a service name. `database` replaces the migration command.
 
 `--yes` allows changes to the local database without asking.
 
