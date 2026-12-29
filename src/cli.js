@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import os from 'node:os';
 import readline from 'node:readline/promises';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { check } from './check.js';
 import { json } from './project.js';
 
@@ -77,24 +77,17 @@ async function yes(x) {
   return !/^n/i.test(answer.trim());
 }
 
-// Runs one step. It shows how long it has been running, and its output only when it fails.
+// Runs one step and shows its output live.
 async function run({ run, cwd, env }) {
-  let output = '';
-  const started = Date.now(), child = spawn(run, { shell: true, cwd, env: { ...env, ...process.env }, stdio: ['ignore', 'pipe', 'pipe'] });
-  const clock = process.stdout.isTTY && setInterval(() => {
-    const s = Math.round((Date.now() - started) / 1000);
-    process.stdout.write(`\r\x1b[K  ${dim(`Running for ${s < 60 ? '' : `${Math.floor(s / 60)}m `}${s % 60}s`)}`);
-  }, 1000);
-  for (const stream of [child.stdout, child.stderr]) stream.on('data', data => { output += data; });
-  const stop = () => { console.log(['', ...output.trim().split('\n').slice(-5), yellow('You stopped it, so your app was not started.')].join('\n')); process.exit(130); };
-  process.on('SIGINT', stop);
-  const code = await new Promise(done => child.on('close', done));
-  process.off('SIGINT', stop);
-  if (clock) { clearInterval(clock); process.stdout.write('\r\x1b[K'); }
+  const child = spawn(run, { shell: true, cwd, env: { ...env, ...process.env }, stdio: 'inherit' });
+  const wait = () => {}; // Ctrl+C reaches the step too, so let it stop first
+  process.on('SIGINT', wait);
+  const [code, signal] = await new Promise(done => child.on('close', (...how) => done(how)));
+  process.off('SIGINT', wait);
   if (code === 0) return;
-  if (/^docker/.test(run) && /docker (daemon|api|desktop)|docker\.sock|docker: (command )?not found/i.test(output)) console.log(yellow('Docker is not running, or not installed. Start it, then run this again.'));
-  else console.log(`${output.trim()}\n\n${yellow('That step failed, so your app was not started.')}`);
-  process.exit(1);
+  const stopped = signal === 'SIGINT' || code === 130, noDocker = /^docker/.test(run) && spawnSync('docker', ['info'], { stdio: 'ignore' }).status !== 0;
+  console.log(yellow(stopped ? '\nYou stopped it, so your app was not started.' : noDocker ? '\nDocker is not running, or not installed. Start it, then run this again.' : '\nThat step failed, so your app was not started.'));
+  process.exit(stopped ? 130 : 1);
 }
 
 function start() {

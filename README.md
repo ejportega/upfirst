@@ -36,7 +36,7 @@ Run bunx --no-install drizzle-kit migrate on myapp at localhost:5432? [Y/n] y
 Listening on http://localhost:3000
 ```
 
-If nothing is missing, it prints `✓ Ready` and starts your app.
+You also see each command's own output, which is left out here. If nothing is missing, it prints `✓ Ready` and starts your app.
 
 ## Install
 
