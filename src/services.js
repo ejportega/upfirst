@@ -11,6 +11,9 @@ export const answers = (host, port) => new Promise(done => {
   socket.on('connect', () => end(true)).on('error', () => end(false)).on('timeout', () => end(false));
 });
 
+// Settings that hold the address of the app itself.
+export const OWN_ADDRESS = /^(\w+_)?(APP|WEBAPP|WEB|SITE|WEBSITE|BASE|NEXTAUTH|AUTH|SERVER)_?(URL|ORIGIN)$/;
+
 const USUAL_PORT = { postgres: 5432, postgresql: 5432, redis: 6379, rediss: 6379, mysql: 3306, mariadb: 3306, mongodb: 27017, amqp: 5672, nats: 4222, clickhouse: 9000 };
 const HOST_SETTINGS = { REDIS: 6379, VALKEY: 6379, POSTGRES: 5432, PG: 5432, MYSQL: 3306, MONGO: 27017, SMTP: 1025 };
 
@@ -40,7 +43,7 @@ function composeSetups({ app, root }) {
   const dirs = [...new Set([app, root])];
   const flag = /\s+(?:-f|--file|-p|--project-name|--project-directory|--env-file)[ =]\S+/;
   const command = new RegExp(`docker[ -]compose((?:${flag.source})+)\\s+up\\b`, 'g');
-  const scripted = dirs.flatMap(dir => Object.values(json(path.join(dir, 'package.json'))?.scripts ?? {}).flatMap(text => [...text.matchAll(command)].map(m => ({ cwd: dir, flags: m[1].trim() }))));
+  const scripted = dirs.flatMap(dir => Object.values(json(path.join(dir, 'package.json'))?.scripts ?? {}).flatMap(text => [...text.matchAll(command)].map(m => ({ cwd: dir, flags: m[1].trim() })))).filter(s => !/\b(prod\w*|staging|tests?|e2e|ci)\b/.test(s.flags));
 
   const usual = [...dirs, path.join(root, 'docker')].flatMap(dir => ['.dev', '.local', '-dev', '-local', ''].flatMap(kind =>
     ['compose', 'docker-compose'].flatMap(name => ['.yaml', '.yml'].map(end => name + kind + end)).filter(file => has(path.join(dir, file))).map(file => ({ cwd: dir, flags: kind ? `-f ${file}` : '' }))));
@@ -53,7 +56,7 @@ function askCompose({ cwd, flags }) {
   const r = spawnSync(`docker compose ${flags} --profile "*" config --format json`, { cwd, shell: true, encoding: 'utf8', maxBuffer: 1 << 26 });
   if (r.status !== 0) return { error: r.stderr.trim().split('\n').at(-1) || 'docker compose failed' };
   const services = Object.entries(JSON.parse(r.stdout).services ?? {});
-  return { services: services.flatMap(([name, s]) => (s.ports ?? []).map(p => ({ name, port: Number(p.published), inside: p.target }))) };
+  return { services: services.flatMap(([name, s]) => (s.ports ?? []).map(p => ({ name, port: Number(p.published), inside: p.target, built: Boolean(s.build) }))) };
 }
 
 export async function services(project, vars, skip) {
@@ -63,8 +66,9 @@ export async function services(project, vars, skip) {
   const setups = down.length ? composeSetups(project).map(setup => ({ setup, ...askCompose(setup) })) : [];
 
   for (const a of down) {
-    const fits = s => s.port === a.port && SERVICE_PORTS.has(s.inside);
-    const from = setups.find(s => s.services?.some(fits)), service = from?.services.find(fits).name;
+    // On other ports, only start what a file made for development takes ready-made, and never what could be the app itself.
+    const fits = setup => s => s.port === a.port && (SERVICE_PORTS.has(s.inside) || (setup.flags && !s.built && !OWN_ADDRESS.test(a.name)));
+    const from = setups.find(s => s.services?.some(fits(s.setup))), service = from?.services.find(fits(from.setup)).name;
     if (service && !skip.has(service)) starts.set(from.setup, new Map(starts.get(from.setup)).set(service, a.port));
     else if (!service && a.certain) need.push({ kind: 'services', say: `Nothing is answering at ${a.host}:${a.port}, which ${a.name} points to`, tell: ['Start it, then run this again'] });
   }
@@ -73,5 +77,5 @@ export async function services(project, vars, skip) {
     need.unshift({ kind: 'services', say: `${[...found].map(([name, port]) => `${name} (port ${port})`).join(', ')} ${found.size > 1 ? 'are' : 'is'} not running`,
       run: ['docker compose', setup.flags, 'up -d --wait', ...found.keys()].filter(Boolean).join(' '), cwd: setup.cwd });
   }
-  return { checked: (starts.size || all.some(a => a.certain)) && 'services', need, notes };
+  return { checked: (starts.size || all.some((a, i) => a.certain || (up[i] && !OWN_ADDRESS.test(a.name)))) && 'services', need, notes };
 }

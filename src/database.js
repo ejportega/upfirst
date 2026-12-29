@@ -48,11 +48,13 @@ export async function database(project, varsFor, options = {}) {
   let found = [];
   for (const from of new Set([app, root])) if (!found.length) found = known(from) ? [from] : findFolders(from, known); // the app you are in comes first
   if (!found.length) {
-    const other = findFolders(root, dir => path.basename(dir) === 'migrations' && files(dir, name => !name.startsWith('.')).length)[0];
+    const other = findFolders(root, dir => /^migrations?$/.test(path.basename(dir)) && files(dir, name => !name.startsWith('.')).length)[0];
     return other ? note(`upfirst doesn't know the tool that made ${path.relative(root, other)}`) : {};
   }
   const results = await Promise.all(found.map(dir => one(project, dir, varsFor, options, found.length === 1)));
-  return { checked: results.some(r => r.checked) && 'database', need: results.flatMap(r => r.need ?? []), notes: [...new Set(results.flatMap(r => r.notes ?? []))] };
+  const without = results.map(r => r.noAddress).filter(Boolean);
+  const notes = without.length ? note(`no Postgres address in your settings for ${without[0]}${without.length > 1 ? ` and ${without.length - 1} more` : ''}`).notes : [];
+  return { checked: results.some(r => r.checked) && 'database', need: results.flatMap(r => r.need ?? []), notes: [...new Set([...notes, ...results.flatMap(r => r.notes ?? [])])] };
 }
 
 async function one({ root, pm }, dir, varsFor, options, only) {
@@ -67,7 +69,7 @@ async function one({ root, pm }, dir, varsFor, options, only) {
   const vars = varsFor(home), places = [...new Set([dir, path.dirname(dir), path.dirname(path.dirname(dir)), path.join(home, 'prisma'), home])];
   const config = places.flatMap(d => files(d, name => tool.config.test(name)).map(name => read(path.join(d, name)))).join('\n').replace(/^\s*\/\/.*$/gm, '');
   const setting = findSetting(config, vars, only);
-  if (!setting) return note(`no Postgres address in your settings for ${shown}`);
+  if (!setting) return { noAddress: shown };
 
   let url;
   try { url = new URL(vars[setting]); } catch { return note(`${setting} is not an address upfirst can read`); }

@@ -198,6 +198,10 @@ test('services: starts only what the settings point to, and never the app itself
   assert.equal(rest.length, 0);
   const scripted = app({ ...files, 'infra/dev.yml': compose, 'package.json': { scripts: { up: 'docker compose -p shop -f infra/dev.yml up -d', reset: 'docker compose down -v' } } });
   assert.equal((await need(scripted))[0].run, 'docker compose -p shop -f infra/dev.yml up -d --wait db');
+  const live = app({ ...files, 'compose.prod.yml': compose, 'compose.yml': compose.replace('db:', 'devdb:'), 'package.json': { scripts: { live: 'docker compose -f compose.prod.yml up -d' } } });
+  assert.equal((await need(live))[0].run, 'docker compose up -d --wait devdb'); // never the file for the live server
+  const helper = app({ '.env': 'KV_URL=http://localhost:59994\nAPP_URL=http://localhost:59993', 'compose.dev.yml': 'services:\n  kv: { image: kv, ports: ["59994:80"], profiles: [x] }\n  web: { image: web, ports: ["59993:80"] }\n' });
+  assert.deepEqual((await need(helper)).map(x => x.run), ['docker compose -f compose.dev.yml up -d --wait kv']);
 });
 
 // ---------- node

@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { read } from './project.js';
-import { answers } from './services.js';
+import { answers, OWN_ADDRESS } from './services.js';
 
 // Tools that pick a port by themselves, and the config file where a project can change it.
 const USUAL = [
@@ -12,7 +12,6 @@ const USUAL = [
   { is: /\bng serve\b/, port: 4200 },
   { is: /\bgatsby develop\b/, port: 8000 },
 ];
-const OWN_ADDRESS = /^(\w+_)?(APP|WEBAPP|WEB|SITE|WEBSITE|BASE|NEXTAUTH|AUTH|SERVER)_?(URL|ORIGIN)$/;
 
 // The port the app is about to use, or null. It never guesses, because a wrong port would be a false warning.
 export function appPort({ text, names }, dir, vars) {

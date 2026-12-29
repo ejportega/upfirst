@@ -38,11 +38,11 @@ const line = ([name, value]) => `${name}=${!value ? '<your value>' : /^[\w@%./:+
 
 // Says which settings are missing. It never writes to a settings file, because those belong to the person.
 export function env({ cwd, app, root }, command, skip) {
-  const keeper = command.match(KEEPERS)?.[1];
+  const keeper = command.match(KEEPERS)?.[1] ?? ([app, root].some(dir => has(path.join(dir, '.env.schema'))) && 'varlock');
   if (keeper) return { notes: [`Settings not checked: this project gets them from ${keeper}`] };
 
   const here = [...new Set([app, root])];
-  const others = findFolders(root, dir => exampleIn(dir), 3).filter(dir => !here.includes(dir)), used = others.filter(dir => envFilesIn(dir, command).length);
+  const others = findFolders(root, dir => exampleIn(dir), 3).filter(dir => !here.includes(dir)).sort((a, b) => a.split(path.sep).length - b.split(path.sep).length), used = others.filter(dir => envFilesIn(dir, command).length);
   if (others.length && !here.some(exampleIn) && ![...here, ...used].some(dir => envFilesIn(dir, command).length)) { // a fresh clone of a repo with several apps
     const show = file => path.relative(cwd, file);
     return { checked: 'settings', need: [{ kind: 'settings', say: 'There are no .env files yet', tell: ['Make the ones you need, then fill in your own values:', ...others.slice(0, 6).map(dir => '  ' + copy(show(exampleIn(dir)), show(path.join(dir, '.env')))), ...(others.length > 6 ? [`  and ${others.length - 6} more`] : [])] }] };
