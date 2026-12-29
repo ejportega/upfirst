@@ -78,7 +78,7 @@ To skip a check or use your own migration command, add this to `package.json`:
 
 ## Limits
 
-The database check doesn't support MySQL, SQLite, MongoDB, Prisma 8, or `db push` without migration files, and it has only been tested on Linux. The packages check doesn't support Yarn Plug'n'Play.
+The database check doesn't support MySQL, SQLite, MongoDB, Prisma 8, or `db push` without migration files. On a Mac, it has only been tested with Prisma. The packages check doesn't support Yarn Plug'n'Play.
 
 If you reach a remote database through a tunnel, it looks local to upfirst. Answer no when it asks, and don't use `--yes` there.
 
