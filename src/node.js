@@ -1,18 +1,37 @@
 import path from 'node:path';
-import { read, json } from './files.js';
+import { read, json } from './project.js';
 
-// Does this version fit a range such as ">=22.12.0", "^22.11 || >=24" or "22.x"? Anything unusual counts as a yes, so it can't cause a false warning.
+// Does this version fit a range such as ">=22.12.0", "^22.11 || >=24" or "22.x"?
+// Anything unusual counts as a yes, so it can't cause a false warning.
 export function fits(range, version) {
-  const have = version.split('.').map(Number), one = t => {
-    const m = t.match(/^(>=|<=|>|<|\^|~|=)?v?(\d+)(?:\.(\d+))?(?:\.(\d+))?(?:\.?[x*])*$/); if (!m) return true;
-    const want = m.slice(2).filter(x => x !== undefined).map(Number), i = want.findIndex((n, i) => n !== have[i]), diff = i < 0 ? 0 : have[i] - want[i];
-    return { '>=': diff >= 0, '<=': diff <= 0, '>': diff > 0, '<': diff < 0, '^': have[0] === want[0] && diff >= 0, '~': diff >= 0 && have[0] === want[0] && (want.length < 2 || have[1] === want[1]) }[m[1]] ?? diff === 0;
+  const have = version.split('.').map(Number);
+  const one = part => {
+    const m = part.match(/^(>=|<=|>|<|\^|~|=)?v?(\d+)(?:\.(\d+))?(?:\.(\d+))?(?:\.?[x*])*$/);
+    if (!m) return true;
+    const want = m.slice(2).filter(n => n !== undefined).map(Number);
+    const at = want.findIndex((n, i) => n !== have[i]);
+    const diff = at < 0 ? 0 : have[at] - want[at];
+    switch (m[1]) {
+      case '>=': return diff >= 0;
+      case '<=': return diff <= 0;
+      case '>': return diff > 0;
+      case '<': return diff < 0;
+      case '^': return diff >= 0 && have[0] === want[0];
+      case '~': return diff >= 0 && have[0] === want[0] && (want.length < 2 || have[1] === want[1]);
+      default: return diff === 0;
+    }
   };
-  return / - /.test(range) || range.split('||').some(p => p.replace(/([<>=^~])\s+/g, '$1').trim().split(/\s+/).every(t => !t || one(t)));
+  if (/ - /.test(range)) return true;
+  return range.split('||').some(option => option.replace(/([<>=^~])\s+/g, '$1').trim().split(/\s+/).every(part => !part || one(part)));
 }
 
-export function node({ root }, cwd, have = process.versions.node) {
-  const pinned = [cwd, root].flatMap(d => ['.nvmrc', '.node-version'].map(f => read(path.join(d, f)))).find(Boolean)?.trim().match(/^v?(\d+)/)?.[1];
-  const range = [cwd, root].map(d => json(path.join(d, 'package.json'))?.engines?.node).find(Boolean), want = range ?? pinned; // the range says what works, the pinned version is only a preference
-  return !want || fits(want, have) ? [] : [{ kind: 'node', say: `This project needs Node ${want}, and you have ${have}`, tell: `Switch with: nvm install ${pinned ?? want.match(/\d+/g).find(n => +n >= have.split('.')[0]) ?? want}` }];
+export function node({ app, root }, have = process.versions.node) {
+  const dirs = [app, root];
+  const pinned = dirs.flatMap(dir => ['.nvmrc', '.node-version'].map(file => read(path.join(dir, file)))).find(Boolean)?.trim().match(/^v?(\d+)/)?.[1];
+  const range = dirs.map(dir => json(path.join(dir, 'package.json'))?.engines?.node).find(Boolean);
+  const want = range ?? pinned; // the range says what works, and the pinned version is only a preference
+  if (!want) return {};
+  if (fits(want, have)) return { checked: 'Node' };
+  const major = pinned ?? want.match(/\d+/g).find(n => Number(n) >= Number(have.split('.')[0])) ?? want;
+  return { checked: 'Node', need: [{ kind: 'node', say: `This project needs Node ${want}, and you have ${have}`, tell: [`Switch with your version manager, such as: nvm install ${major}`] }] };
 }

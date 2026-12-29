@@ -1,63 +1,125 @@
-import fs from 'node:fs';
 import path from 'node:path';
-import { has, read, json, findFolders } from './files.js';
-import { local, reachable } from './services.js';
+import { has, read, json, list, findFolders } from './project.js';
+import { isLocal, answers } from './services.js';
 
-const EXEC = { npm: 'npx', pnpm: 'pnpm exec', yarn: 'yarn', bun: 'bunx' }, list = (d, want) => { try { return fs.readdirSync(d).filter(want).sort(); } catch { return []; } };
+const EXEC = { npm: 'npx --no', pnpm: 'pnpm exec', yarn: 'yarn', bun: 'bunx --no-install' }; // never downloads another version of the tool
+const files = (dir, test) => list(dir).map(e => e.name).filter(test).sort();
+const time = name => Date.UTC(name.slice(0, 4), name.slice(4, 6) - 1, name.slice(6, 8), name.slice(8, 10), name.slice(10, 12), name.slice(12, 14));
 
-// Every migration tool: where its files are, what it calls them, and how to ask the database which ones ran.
+// How each tool names its changes on disk, and where it writes down the ones it has applied.
 const TOOLS = [
-  { name: 'Prisma', is: d => path.basename(d) === 'migrations' && has(path.join(d, 'migration_lock.toml')), files: d => list(d, f => has(path.join(d, f, 'migration.sql'))),
-    table: '_prisma_migrations', sql: 'select migration_name n from _prisma_migrations where finished_at is not null and rolled_back_at is null', run: 'prisma migrate deploy', then: 'prisma generate', setup: /^(schema\.prisma|prisma\.config\.\w+)$/ },
-  { name: 'Drizzle', is: d => has(path.join(d, 'meta/_journal.json')), files: d => json(path.join(d, 'meta/_journal.json')).entries.map(e => ({ n: e.tag, at: e.when })),
-    table: 'drizzle.__drizzle_migrations', sql: 'select created_at at from drizzle.__drizzle_migrations', run: 'drizzle-kit migrate', setup: /^drizzle[\w.-]*\.config\.\w+$|^drizzle\.config\.\w+$/ },
-  { name: 'Knex', is: d => path.basename(d) === 'migrations' && ['js', 'cjs', 'mjs', 'ts'].some(x => has(path.join(d, `../knexfile.${x}`))), files: d => list(d, f => /\.(c|m)?(js|ts)$/.test(f) && !f.endsWith('.d.ts')),
-    table: 'knex_migrations', sql: 'select name n from knex_migrations', run: 'knex migrate:latest', setup: /^knexfile\.\w+$/ },
+  {
+    name: 'Prisma', command: 'prisma migrate deploy', after: 'prisma generate', config: /^(schema\.prisma|prisma\.config\.\w+)$/,
+    is: dir => path.basename(dir) === 'migrations' && has(path.join(dir, 'migration_lock.toml')),
+    changes: dir => files(dir, name => has(path.join(dir, name, 'migration.sql'))).map(name => ({ name })),
+    table: (config, url) => [url.searchParams.get('schema') ?? 'public', '_prisma_migrations'],
+    applied: rows => rows.filter(r => r.finished_at && !r.rolled_back_at).map(r => r.migration_name),
+    until: { package: 'prisma', major: 8 }, // Prisma 8 replaced its whole way of working
+  },
+  {
+    name: 'Drizzle', command: 'drizzle-kit migrate', config: /^drizzle[\w.-]*\.config\.\w+$|^drizzle\.config\.\w+$/,
+    is: dir => has(path.join(dir, 'meta/_journal.json')) || list(dir).some(e => e.isDirectory() && has(path.join(dir, e.name, 'snapshot.json')) && has(path.join(dir, e.name, 'migration.sql'))),
+    changes: dir => json(path.join(dir, 'meta/_journal.json'))?.entries.map(e => ({ name: e.tag, at: e.when })) ?? files(dir, name => has(path.join(dir, name, 'migration.sql'))).map(name => ({ name, at: time(name) })),
+    table: config => [config.match(/migrations:\s*\{[^}]*schema:\s*['"](\w+)/)?.[1] ?? 'drizzle', config.match(/migrations:\s*\{[^}]*table:\s*['"](\w+)/)?.[1] ?? '__drizzle_migrations'],
+    applied: rows => rows.map(r => r.name ?? Number(r.created_at)),
+    inOrder: true, // the stable version only runs changes newer than the last one it applied
+  },
+  {
+    name: 'Knex', command: 'knex migrate:latest', config: /^knexfile\.\w+$/,
+    is: dir => path.basename(dir) === 'migrations' && [dir, path.dirname(dir), path.dirname(path.dirname(dir))].some(d => files(d, name => /^knexfile\.\w+$/.test(name)).length),
+    changes: dir => files(dir, name => /\.[cm]?[jt]s$/.test(name) && !name.endsWith('.d.ts')).map(name => ({ name })),
+    table: config => [config.match(/\bschemaName:\s*['"](\w+)/)?.[1] ?? null, config.match(/\btableName:\s*['"](\w+)/)?.[1] ?? 'knex_migrations'],
+    applied: rows => rows.map(r => r.name),
+  },
 ];
+const note = text => ({ notes: [`Database not checked: ${text}`] });
 
-// The setting this folder's own config reads its address from, such as env("DATABASE_URL") or process.env.DATABASE_URL
-function setting(dir, home, tool, vars) {
-  const isPg = k => /^postgres(ql)?:\/\//.test(vars[k] ?? ''), places = [...new Set([dir, path.dirname(dir), path.join(home, 'prisma'), home])];
-  const text = places.flatMap(d => list(d, f => tool.setup.test(f)).map(f => read(path.join(d, f)))).join('\n').replace(/^\s*\/\/.*$/gm, '');
-  const named = [...text.matchAll(/\benv(?:\(\s*["']|\.|\[\s*["'])(\w+)/g)].map(m => m[1]);
-  return { named: named.find(isPg), guess: named.some(n => /URL|URI|DATABASE|PG|POSTGRES/i.test(n)) ? null : ['DATABASE_URL', 'POSTGRES_URL', 'DATABASE_URI', 'DB_URL', ...Object.keys(vars).filter(k => /DATABASE|POSTGRES|DB/.test(k) && !/TEST|SHADOW|REPLICA|READ/.test(k))].find(isPg) };
+export async function database(project, varsFor, options = {}) {
+  const { app, root } = project, known = dir => TOOLS.some(t => t.is(dir));
+  let found = [];
+  for (const from of new Set([app, root])) if (!found.length) found = known(from) ? [from] : findFolders(from, known); // the app you are in comes first
+  if (!found.length) {
+    const other = findFolders(root, dir => path.basename(dir) === 'migrations' && files(dir, name => !name.startsWith('.')).length)[0];
+    return other ? note(`upfirst doesn't know the tool that made ${path.relative(root, other)}`) : {};
+  }
+  const results = await Promise.all(found.map(dir => one(project, dir, varsFor, options, found.length === 1)));
+  return { checked: results.some(r => r.checked) && 'database', need: results.flatMap(r => r.need ?? []), notes: [...new Set(results.flatMap(r => r.notes ?? []))] };
 }
 
-export async function database(project, cwd, config, varsFor) {
-  const { root } = project, found = new Map();
-  for (const s of new Set([cwd, root])) { for (const t of TOOLS) for (const d of t.is(s) ? [s] : findFolders(s, t.is)) found.set(d, t); if (found.size) break; } // the app you are in wins over the rest of the repo
-  const out = await Promise.all([...found].map(([dir, tool]) => one(project, dir, tool, config, varsFor, found.size === 1)));
-  const all = out.flat(), lost = all.filter(x => x.lost);
-  return lost.length > 1 ? [...all.filter(x => !x.lost), note(`no Postgres address found for ${lost.length} folders of database changes`)] : all;
-}
+async function one({ root, pm }, dir, varsFor, options, only) {
+  const tool = TOOLS.find(t => t.is(dir)), shown = path.relative(root, dir) || '.';
+  let home = path.dirname(dir);
+  while (home !== root && home !== path.dirname(home) && !has(path.join(home, 'package.json'))) home = path.dirname(home);
+  if (tool.until) {
+    const version = [home, root].map(d => json(path.join(d, 'node_modules', tool.until.package, 'package.json'))?.version).find(Boolean);
+    if (parseInt(version) >= tool.until.major) return note(`upfirst doesn't support ${tool.name} ${parseInt(version)} yet`);
+  }
 
-// Something that could not be checked. It is not a problem to fix, but "Ready" alone would claim too much.
-const note = (why, more) => ({ kind: 'database', note: true, say: `Database not checked: ${why}`, ...more });
+  const vars = varsFor(home), places = [...new Set([dir, path.dirname(dir), path.dirname(path.dirname(dir)), path.join(home, 'prisma'), home])];
+  const config = places.flatMap(d => files(d, name => tool.config.test(name)).map(name => read(path.join(d, name)))).join('\n').replace(/^\s*\/\/.*$/gm, '');
+  const setting = findSetting(config, vars, only);
+  if (!setting) return note(`no Postgres address in your settings for ${shown}`);
 
-async function one({ root, pm }, dir, tool, config, varsFor, only) {
-  let home = path.dirname(dir); while (home !== root && !has(path.join(home, 'package.json'))) home = path.dirname(home);
-  const vars = varsFor(home), { named, guess } = setting(dir, home, tool, vars), pick = named ?? (only ? guess : null);
-  if (!pick) return [note(`no Postgres address in your .env files or terminal for ${path.relative(root, dir)}`, { lost: true })];
-  let url; try { url = new URL(vars[pick]); } catch { return [{ kind: 'database', say: `${pick} is not a valid address`, tell: 'Fix it in your .env file' }]; }
-  const port = +url.port || 5432, mine = local(url.hostname);
-  if (!await reachable(url.hostname, port)) return mine ? [] : !/[.:]/.test(url.hostname) ? [note(`"${url.hostname}" looks like a container name, which only works inside Docker`)] : [{ kind: 'database', say: `The database at ${url.hostname}:${port} is not answering`, tell: `Check ${pick} in your .env file` }]; // docker() reports the ones on this machine
-  const { default: pg } = await import('pg'), db = new pg.Client({ connectionString: vars[pick], connectionTimeoutMillis: 5000 });
-  db.on('error', () => {});
+  let url;
+  try { url = new URL(vars[setting]); } catch { return note(`${setting} is not an address upfirst can read`); }
+  const mine = isLocal(url.hostname), port = Number(url.port) || 5432, name = decodeURIComponent(url.pathname.slice(1)), where = `${url.hostname}:${port}`;
+  if (!url.hostname) return note(`${setting} doesn't say which computer the database is on`);
+  if (!await answers(url.hostname, port)) {
+    if (mine) return {}; // the services check already says so
+    return note(/[.:]/.test(url.hostname) ? `${where} is not answering` : `"${url.hostname}" looks like a container name, which only works inside Docker`);
+  }
+
+  let db;
+  try { db = await connect(vars[setting], options.wait); } catch (error) {
+    if (!mine) return note(`${error.message || error.code} (${where})`);
+    if (error.code === '3D000') return { checked: 'database', need: [{ kind: 'database', say: `There is no database called ${name} on ${where}`, tell: [`Create it: createdb -h ${url.hostname} -p ${port}${url.username ? ` -U ${decodeURIComponent(url.username)}` : ''} ${name}`, `If you expected it to be there, another project's database may be using port ${port}`] }] };
+    return { checked: 'database', need: [{ kind: 'database', say: `The database on ${where} refused the connection: ${error.message || error.code}`, tell: [`Check ${setting} in your .env file, or see if another project's database is using port ${port}`] }] };
+  }
   try {
-    await db.connect();
-    const files = tool.files(dir), { rows: [{ there, used }] } = await db.query(`select to_regclass($1) is not null there, exists(select 1 from pg_class c join pg_namespace n on n.oid=c.relnamespace where c.relkind='r' and n.nspname not in ('pg_catalog','information_schema') and n.nspname !~ '^pg_') used`, [tool.table]);
-    if (!there && used) return [note(`its tables were not made by ${tool.name}'s change files, so there is nothing to compare`)]; // such as "db push"
-    const rows = there ? (await db.query(tool.sql)).rows : [];
-    const done = new Set(rows.map(r => r.n ?? Number(r.at))), last = Math.max(0, ...rows.map(r => Number(r.at ?? 0)));
-    // Two projects often use the same address, such as localhost:5432. If nothing matches, this is most likely the other one's database.
-    if (rows.length && files.length && !files.some(f => done.has(f.n ? f.at : f))) return [{ kind: 'database', say: `The database at ${url.host}${url.pathname} looks like another project's: none of the ${rows.length} change${rows.length > 1 ? 's' : ''} applied to it ${rows.length > 1 ? 'are' : 'is'} in this project`, tell: `I won't touch it. Check ${pick} in your .env file, or stop the other project's database` }];
-    const miss = tool.name === 'Drizzle' ? files.filter(f => f.at > last).map(f => f.n) : files.filter(f => !done.has(f));
-    if (!miss.length) return [];
-    let id = url.host + url.pathname;
-    try { id = (await db.query('select (select system_identifier from pg_control_system())::text || $1 || oid id from pg_database where datname=current_database()', ['/'])).rows[0].id; } catch { /* not allowed to ask the server for its id */ }
-    const run = config.database ?? [tool.run, tool.then].filter(Boolean).map(c => `${EXEC[pm]} ${c}`).join(' && ');
-    return [{ kind: 'database', names: miss, say: `${miss.length} database change${miss.length > 1 ? 's have' : ' has'} not been applied (${miss.slice(0, 2).join(', ')}${miss.length > 2 ? ', …' : ''})`,
-      ...(mine ? { run, cwd: config.database ? root : home, env: { [pick]: vars[pick] }, ask: used ? { id: `${id} ${root}`, name: `${url.pathname.slice(1) || 'database'} on ${url.hostname}:${port}` } : null } : { tell: `This database is on ${url.hostname}, not on your machine, so I won't change it. To do it yourself: ${run}` }) }];
-  } catch (e) { return [{ kind: 'database', say: `Could not check the database: ${e.message || e.code}`, tell: `Check ${pick} in your .env file${mine ? `, or see if another project's database is using port ${port}` : ''}` }]; }
-  finally { await db.end().catch(() => {}); }
+    const [schema, table] = tool.table(config, url), full = [schema, table].filter(Boolean).map(part => `"${part}"`).join('.');
+    const { rows: [state] } = await db.query(`select to_regclass($1) is not null as recorded, exists (
+      select 1 from pg_class c join pg_namespace n on n.oid = c.relnamespace
+      where c.relkind = 'r' and n.nspname !~ '^pg_' and n.nspname <> 'information_schema') as used`, [full]);
+    if (!state.recorded && state.used) return note(`its tables were not made by ${tool.name}'s change files, so there is nothing to compare`);
+
+    const changes = tool.changes(dir), rows = state.recorded ? (await db.query(`select * from ${full}`)).rows : [], applied = new Set(tool.applied(rows));
+    const isApplied = c => applied.has(c.name) || (c.at !== undefined && applied.has(c.at));
+    if (applied.size && changes.length && !changes.some(isApplied)) {
+      return { checked: 'database', need: [{ kind: 'database', say: `The database ${name} on ${where} looks like another project's: none of the ${applied.size} change${applied.size > 1 ? 's' : ''} applied to it ${applied.size > 1 ? 'are' : 'is'} in this project`,
+        tell: [`upfirst won't touch it. Check ${setting} in your .env file, or stop the other project's database`] }] };
+    }
+    const byTime = tool.inOrder && rows.every(r => !r.name), last = Math.max(0, ...rows.map(r => Number(r.created_at) || 0));
+    const missing = changes.filter(c => byTime ? c.at > last : !isApplied(c)).map(c => c.name);
+    if (!missing.length) return { checked: 'database' };
+
+    const run = options.command ?? [tool.command, tool.after].filter(Boolean).map(c => `${EXEC[pm]} ${c}`).join(' && ');
+    const say = `${missing.length} database change${missing.length > 1 ? 's have' : ' has'} not been applied (${missing.slice(0, 2).join(', ')}${missing.length > 2 ? ', …' : ''})`;
+    if (!mine) return { checked: 'database', need: [{ kind: 'database', say, tell: [`This database is on ${url.hostname}, not on your computer, so upfirst won't change it`, `To do it yourself: ${run}`] }] };
+    return { checked: 'database', need: [{ kind: 'database', say, run, cwd: options.command ? root : home, env: { [setting]: vars[setting] }, ask: state.used && `Apply to ${name} on ${where}?` }] };
+  } catch (error) { return note(error.message); } finally { await db.end().catch(() => {}); }
+}
+
+// The setting that holds the address: the one named in the tool's own config, or the usual names when there is only one place it can be.
+function findSetting(config, vars, only) {
+  const isPostgres = name => /^postgres(ql)?:\/\//.test(vars[name] ?? '');
+  const named = [...config.matchAll(/\benv(?:\(\s*["']|\.|\[\s*["'])(\w+)/g)].map(m => m[1]);
+  const found = named.find(isPostgres);
+  if (found || !only || named.some(name => /URL|URI|DATABASE|PG|POSTGRES/i.test(name))) return found;
+  const usual = Object.keys(vars).filter(name => /DATABASE|POSTGRES|DB/.test(name) && !/TEST|SHADOW|REPLICA|READ/.test(name));
+  return ['DATABASE_URL', 'POSTGRES_URL', 'DATABASE_URI', 'DB_URL', ...usual].find(isPostgres);
+}
+
+// A database that was just started may need a few seconds before it lets anyone in.
+async function connect(connectionString, wait = 0) {
+  const { default: pg } = await import('pg'), end = Date.now() + wait;
+  for (;;) {
+    const db = new pg.Client({ connectionString, connectionTimeoutMillis: 5000 });
+    db.on('error', () => {});
+    try { await db.connect(); return db; } catch (error) {
+      await db.end().catch(() => {});
+      const starting = ['ECONNREFUSED', 'ECONNRESET', '57P03'].includes(error.code) || /terminated|starting up/.test(error.message);
+      if (!starting || Date.now() > end) throw error;
+      await new Promise(done => setTimeout(done, 300));
+    }
+  }
 }

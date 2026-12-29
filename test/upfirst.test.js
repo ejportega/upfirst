@@ -6,146 +6,324 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { check } from '../src/check.js';
-import { parse, addEnv } from '../src/env.js';
-import { services, addresses, local } from '../src/services.js';
+import { unfold } from '../src/project.js';
+import { parse, expand } from '../src/env.js';
+import { addresses, isLocal } from '../src/services.js';
 import { fits, node } from '../src/node.js';
 import { appPort, port } from '../src/port.js';
 
-const CLI = path.resolve(import.meta.dirname, '../src/cli.js'), DB = process.env.UPFIRST_TEST_DB; // such as postgres://me:pw@localhost:5432/postgres
-for (const k of ['DATABASE_URL', 'REDIS_URL']) delete process.env[k];
+const CLI = path.resolve(import.meta.dirname, '../src/cli.js');
+const DB = process.env.UPFIRST_TEST_DB; // such as postgres://me:pw@localhost:5432/postgres
+for (const name of ['DATABASE_URL', 'REDIS_URL', 'PORT', 'UPFIRST_TEST_DB']) delete process.env[name];
+const has = command => !spawnSync(command, ['--version']).error;
 
+// Makes a small project in a temporary folder.
 function app(files) {
-  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'upfirst-'))); fs.mkdirSync(path.join(dir, '.git'));
-  for (const [f, text] of Object.entries(files)) { fs.mkdirSync(path.dirname(path.join(dir, f)), { recursive: true }); fs.writeFileSync(path.join(dir, f), typeof text === 'string' ? text : JSON.stringify(text)); }
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'upfirst-')));
+  fs.mkdirSync(path.join(dir, '.git'));
+  for (const [file, text] of Object.entries(files)) {
+    fs.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
+    fs.writeFileSync(path.join(dir, file), typeof text === 'string' ? text : JSON.stringify(text));
+  }
   return dir;
 }
-const upfirst = (dir, ...args) => { const r = spawnSync(process.execPath, [CLI, ...args], { cwd: dir, encoding: 'utf8', env: { ...process.env, XDG_CONFIG_HOME: path.join(dir, '.config'), NO_COLOR: '1' } }); return { code: r.status, out: r.stdout + r.stderr }; };
-const npm = (want, got) => ({ 'package.json': { dependencies: { a: '*' } }, 'package-lock.json': { packages: { '': {}, 'node_modules/a': { version: want } } }, 'node_modules/.package-lock.json': { packages: { 'node_modules/a': { version: got } } } });
-const kinds = async dir => (await check(dir)).map(x => x.kind);
+const look = (dir, ...args) => check(args, { cwd: dir });
+const need = async (dir, ...args) => (await look(dir, ...args)).need;
+const kinds = async (dir, ...args) => (await need(dir, ...args)).map(x => x.kind);
+const upfirst = (dir, ...args) => {
+  const r = spawnSync(process.execPath, [CLI, ...args], { cwd: dir, encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' } });
+  return { code: r.status, out: r.stdout + r.stderr };
+};
+const say = text => [process.execPath, '-e', `console.log(${JSON.stringify(text)})`];
 
-test('a project that needs nothing is ready', async () => assert.deepEqual(await kinds(app(npm('1.0.0', '1.0.0'))), []));
+// ---------- packages
 
-test('npm: an old installed version is noticed', async () => {
-  const [x] = await check(app(npm('2.0.0', '1.0.0'))); assert.deepEqual([x.names, x.run], [['a'], 'npm install']);
+const npm = (want, got) => ({
+  'package.json': { dependencies: { a: '*' } },
+  'package-lock.json': { packages: { '': {}, 'node_modules/a': { version: want } } },
+  'node_modules/.package-lock.json': { packages: { 'node_modules/a': { version: got } } },
+  'node_modules/a/package.json': { version: got },
+});
+
+test('npm: installed versions are compared with the lockfile', async () => {
+  assert.deepEqual(await need(app(npm('1.0.0', '1.0.0'))), []);
+  const [x] = await need(app(npm('2.0.0', '1.0.0')));
+  assert.match(x.say, /1 package is missing or out of date \(a\)/);
+  assert.equal(x.run, 'npm install --no-save');
 });
 
 test('npm: optional packages for other systems are not a problem', async () => {
-  const f = npm('1.0.0', '1.0.0'); f['package-lock.json'].packages['node_modules/only-on-mac'] = { version: '1.0.0', optional: true };
-  assert.deepEqual(await kinds(app(f)), []);
+  const files = npm('1.0.0', '1.0.0');
+  files['package-lock.json'].packages['node_modules/only-on-mac'] = { version: '1.0.0', optional: true };
+  assert.deepEqual(await need(app(files)), []);
 });
 
-const pnpm = (v, extra = '') => `lockfileVersion: '9.0'\n\nimporters:\n\n  .:\n    dependencies:\n      a:\n        specifier: ^1.0.0\n        version: ${v}\n\npackages:\n\n  a@${v}:\n    resolution: {integrity: x}\n${extra}\nsnapshots:\n\n  a@${v}: {}\n`;
-test('pnpm: an old version is noticed, and an unused optional package is not', async () => {
-  const f = (want, got) => app({ 'package.json': { dependencies: { a: '^1.0.0' } }, 'pnpm-lock.yaml': want, 'node_modules/.pnpm/lock.yaml': got });
-  assert.deepEqual(await kinds(f(pnpm('1.1.0'), pnpm('1.0.0'))), ['packages']);
-  assert.deepEqual(await kinds(f(pnpm('1.0.0', '\n  unused@3.0.0:\n    resolution: {integrity: y}\n'), pnpm('1.0.0'))), []);
-  assert.deepEqual(await kinds(f(`---\npackages:\n\n  pnpm@11.0.0:\n    resolution: {}\n---\n${pnpm('1.0.0')}`, pnpm('1.0.0'))), []);
+test('a package that is in package.json but not on disk is missing, whatever the lockfile says', async () => {
+  const files = npm('1.0.0', '1.0.0');
+  files['package.json'].dependencies.b = '1.0.0';
+  assert.match((await need(app(files)))[0].say, /\(b\)/);
+  delete files['node_modules/a/package.json'];
+  assert.match((await need(app(files)))[0].say, /\(b, a\)|\(a, b\)/);
+});
+
+const pnpm = (version, extra = '') => `lockfileVersion: '9.0'\n\nimporters:\n\n  .:\n    dependencies:\n      a:\n        specifier: ^1.0.0\n        version: ${version}\n\npackages:\n\n  a@${version}:\n    resolution: {integrity: x}\n${extra}`;
+test('pnpm: an old version is noticed, and pnpm\'s own tools in the lockfile are not', async () => {
+  const f = (want, got) => app({ 'package.json': { dependencies: { a: '^1.0.0' } }, 'pnpm-lock.yaml': want, 'node_modules/.pnpm/lock.yaml': got, 'node_modules/a/package.json': {} });
+  assert.match((await need(f(pnpm('1.1.0'), pnpm('1.0.0'))))[0].say, /\(a\)/);
+  assert.deepEqual(await need(f(`---\npackages:\n\n  pnpm@11.0.0:\n    resolution: {}\n---\n${pnpm('1.0.0')}`, `---\n${pnpm('1.0.0')}`)), []);
+});
+
+const yarn4 = packages => `__metadata:\n  version: 8\n\n${packages}\n"shop@workspace:.":\n  version: 0.0.0-use.local\n  resolution: "shop@workspace:."\n  dependencies:\n    a: "npm:^1.0.0"\n  languageName: unknown\n  linkType: soft\n`;
+
+test('yarn 4: a package that only another system needs is not missing', async () => {
+  const block = (key, id, rest = '') => `"${key}":\n  version: 1.0.0\n  resolution: "${id}"\n${rest}\n`;
+  const lock = yarn4(block('a@npm:^1.0.0', 'a@npm:1.0.0', '  dependencies:\n    a-wasm: "npm:1.0.0"\n    b: "npm:^1.0.0"\n')
+    + block('a-wasm@npm:1.0.0', 'a-wasm@npm:1.0.0', '  dependencies:\n    helper: "npm:^1.0.0"\n  conditions: cpu=wasm32\n')
+    + block('helper@npm:^1.0.0', 'helper@npm:1.0.0') + block('b@npm:^1.0.0', 'b@npm:1.0.0'));
+  const f = (...ids) => app({ 'package.json': { dependencies: { a: '^1.0.0' } }, 'yarn.lock': lock, 'node_modules/a/package.json': {}, 'node_modules/.yarn-state.yml': `__metadata:\n  version: 1\n\n${ids.map(id => `"${id}":\n  locations:\n    - "node_modules/x"\n`).join('\n')}` });
+  assert.deepEqual(await need(f('a@npm:1.0.0', 'b@npm:1.0.0')), []);
+  assert.match((await need(f('a@npm:1.0.0')))[0].say, /1 package is missing or out of date \(b\)/);
+});
+
+test('yarn 4: the pnpm-style layout keeps no record, so the installed packages are read', async () => {
+  const f = version => app({ 'package.json': { dependencies: { a: '^1.0.0' } }, 'yarn.lock': yarn4('"a@npm:^1.0.0":\n  version: 1.0.0\n  resolution: "a@npm:1.0.0"\n'), '.yarnrc.yml': 'nodeLinker: pnpm\n', 'node_modules/.yarn-state.yml': '"a@npm:0.9.0":\n', 'node_modules/a/package.json': {}, 'node_modules/.store/a-npm-x/package/package.json': { name: 'a', version } });
+  assert.deepEqual(await need(f('1.0.0')), []);
+  assert.match((await need(f('0.9.0')))[0].say, /\(a\)/);
 });
 
 test('yarn 4: a package installed through a virtual path counts as installed', async () => {
-  const lock = v => `__metadata:\n  version: 8\n\n"a@npm:^1.0.0":\n  version: ${v}\n  resolution: "a@npm:${v}"\n`;
-  const f = v => app({ 'package.json': { dependencies: { a: '^1.0.0' } }, 'yarn.lock': lock('1.0.0'), 'node_modules/.yarn-state.yml': `__metadata:\n  version: 1\n\n"a@virtual:0f3e#npm:${v}":\n  locations:\n    - "node_modules/a"\n` });
-  assert.deepEqual(await kinds(f('1.0.0')), []); assert.deepEqual(await kinds(f('0.9.0')), ['packages']);
+  const lock = yarn4('"a@npm:^1.0.0":\n  version: 1.0.0\n  resolution: "a@npm:1.0.0"\n');
+  const f = version => app({ 'package.json': { dependencies: { a: '^1.0.0' } }, 'yarn.lock': lock, 'node_modules/a/package.json': {}, 'node_modules/.yarn-state.yml': `__metadata:\n  version: 1\n\n"a@virtual:0f3e#npm:${version}":\n  locations:\n    - "node_modules/a"\n` });
+  assert.deepEqual(await need(f('1.0.0')), []);
+  assert.equal((await need(f('0.9.0')))[0].run, 'yarn install --immutable');
 });
 
-test('env: values, quotes and comments are read the way dotenv reads them', () => assert.deepEqual(
-  parse('A=1 # note\nexport B="two words"\nC=\'#x\'\n# D=4\nE=\n'), { A: '1', B: 'two words', C: '#x', E: '' }));
-
-test('env: a new setting is added with its default, and a secret is left for you', async () => {
-  const dir = app({ '.env.example': 'OLD=1\nPORT=3000\nTITLE="My shop"\nSTRIPE_KEY=\nTOKEN=<your token>\n', '.env': 'OLD=mine' });
-  const [x] = await check(dir); assert.deepEqual([x.names, x.blank], [['PORT', 'TITLE', 'STRIPE_KEY', 'TOKEN'], ['STRIPE_KEY', 'TOKEN']]);
-  addEnv(x); assert.equal(fs.readFileSync(path.join(dir, '.env'), 'utf8'), "OLD=mine\nPORT=3000\nTITLE='My shop'\n# STRIPE_KEY=\n# TOKEN=\n");
-  assert.deepEqual(await kinds(dir), []);
+test('yarn 4: an app that still loads the old version is noticed, even when the new one is there too', async () => {
+  const block = (key, id, rest = '') => `"${key}":\n  version: ${id.split(':').at(-1)}\n  resolution: "${id}"\n${rest}\n`;
+  const lock = '__metadata:\n  version: 8\n\n' + block('a@npm:^1.0.0', 'a@npm:1.0.0') + block('a@npm:^2.0.0', 'a@npm:2.0.0')
+    + block('web@workspace:web', 'web@workspace:web', '  dependencies:\n    a: "npm:^2.0.0"\n') + block('shop@workspace:.', 'shop@workspace:.', '  dependencies:\n    a: "npm:^1.0.0"\n');
+  const state = '"a@npm:1.0.0":\n  locations:\n\n"a@npm:2.0.0":\n  locations:\n';
+  const f = extra => app({ 'package.json': { workspaces: ['web'], dependencies: { a: '^1.0.0' } }, 'web/package.json': { name: 'web', dependencies: { a: '^2.0.0' } }, 'yarn.lock': lock, 'node_modules/.yarn-state.yml': state, 'node_modules/a/package.json': { version: '1.0.0' }, ...extra });
+  assert.deepEqual(await need(f({ 'web/node_modules/a/package.json': { version: '2.0.0' } })), []);
+  assert.match((await need(f({})))[0].say, /1 package is .*\(a\)/);
 });
 
-test('env: a setting you already have in .env.local, or turned off, is not missing', async () => assert.deepEqual(
-  await kinds(app({ '.env.example': 'A=1\nB=2\n', '.env': '# B=2', '.env.local': 'A=9' })), []));
-
-test('compose: finds the database and cache, and never the app itself', () => {
-  const list = services('services:\n  db:\n    image: postgres\n    ports:\n      - "${DB_PORT:-5433}:5432"\n  web:\n    build: .\n    ports:\n      - 3000:3000\n  extra:\n    image: redis\n    profiles: [x]\n    ports:\n      - 6379:6379\nvolumes:\n  db: {}\n');
-  assert.deepEqual(list, [{ name: 'db', ports: [[5433, 5432]] }, { name: 'web', ports: [[3000, 3000]] }]);
+test('bun: every app gets its own version, and a package named like the project does not confuse it', async () => {
+  const lock = '{\n  "lockfileVersion": 1,\n  "workspaces": {\n    "": { "name": "shop", "dependencies": { "a": "^1.0.0" }, },\n    "web": { "name": "web", "dependencies": { "a": "^2.0.0" }, },\n  },\n  "packages": {\n    "a": ["a@1.0.0", "", {}, "sha512-x=="],\n    "shop/a": ["a@0.1.0", "", {}, "sha512-x=="],\n    "web/a": ["a@2.0.0", "", {}, "sha512-x=="],\n    "@o/linux": ["@o/linux@3.0.0", "", { "os": "aix" }, "sha512-x=="],\n    "deep": ["deep@1.1.0", "", {}, "sha512-x=="],\n  },\n}\n';
+  const f = (web, deep = '1.1.0') => app({ 'package.json': { name: 'shop', workspaces: ['web'], dependencies: { a: '^1.0.0' } }, 'web/package.json': { name: 'web', dependencies: { a: '^2.0.0' } }, 'bun.lock': lock, 'node_modules/a/package.json': { version: '1.0.0' }, 'node_modules/deep/package.json': { version: deep }, 'web/node_modules/a/package.json': { version: web } });
+  assert.deepEqual(await need(f('2.0.0')), []);
+  assert.match((await need(f('1.9.0')))[0].say, /\(a\)/);
+  assert.match((await need(f('2.0.0', '1.0.0')))[0].say, /\(deep\)/);
 });
 
-test('compose: starts only what your settings point to', async () => {
-  const dir = app({ '.env': 'DATABASE_URL=postgres://a:b@localhost:59991/x\nAPP_URL=http://localhost:59993', 'docker-compose.dev.yml': 'services:\n  db:\n    image: postgres\n    ports:\n      - 59991:5432\n  cache:\n    image: redis\n    ports:\n      - 59992:6379\n  web:\n    build: .\n    ports:\n      - 59993:3000\n' });
-  const [x, ...rest] = await check(dir); assert.equal(x.run, 'docker compose -f docker-compose.dev.yml up -d --wait db'); assert.equal(rest.length, 0);
+test('with two lockfiles, the package manager that was really used counts', async () => {
+  assert.deepEqual(await need(app({ ...npm('1.0.0', '1.0.0'), 'pnpm-lock.yaml': pnpm('9.0.0') })), []);
 });
 
-test('a running service is left alone', async () => {
-  const s = net.createServer(c => c.on('error', () => {})).listen(0, '127.0.0.1'); await new Promise(r => s.on('listening', r));
-  assert.deepEqual(await kinds(app({ '.env': `REDIS_URL=redis://127.0.0.1:${s.address().port}` })), []); s.close();
+test('a leftover lockfile in one app doesn\'t hide the real one at the top', async () => {
+  const dir = app({ ...npm('2.0.0', '1.0.0'), 'package.json': { workspaces: ['apps/*'], dependencies: { a: '*' } }, 'apps/web/package.json': {}, 'apps/web/yarn.lock': '' });
+  assert.equal((await need(path.join(dir, 'apps/web')))[0].cwd, dir);
 });
 
-test('addresses: only this machine, with the usual port when none is given', () => {
-  assert.deepEqual(addresses({ A: 'redis://localhost', B: 'postgres://u:p@db.example.com/x', REDIS_HOST: '127.0.0.1', REDIS_PORT: '6380' }).map(x => x.port), [6379, 6380]);
-  assert.ok(local('127.0.0.1') && local('[::1]') && !local('localhost.example.com') && !local('10.0.0.5'));
+// ---------- settings
+
+test('settings: values are read the way dotenv reads them', () => {
+  assert.deepEqual(parse('A=1 # note\nexport B="two words"\nC=\'#x\'\n# D=4\nE=\nF=`it\'s`\nG="line 1\nline 2"\n'), { A: '1', B: 'two words', C: '#x', E: '', F: "it's", G: 'line 1\nline 2' });
+  assert.equal(expand({ U: 'me', URL: 'postgres://${U}:$P@${H:-localhost}/x', P: 'pw' }).URL, 'postgres://me:pw@localhost/x');
 });
 
-test('it says so when the database could not be checked', () => {
-  const files = { 'knexfile.js': "module.exports = { connection: require('config').get('db') }", 'migrations/1_a.js': '' };
-  const yaml = upfirst(app(files), '--check'); assert.equal(yaml.code, 0); assert.match(yaml.out, /✓ Ready\n  Database not checked: no Postgres address/);
-  const inside = upfirst(app({ ...files, 'knexfile.js': '', '.env': 'DATABASE_URL=postgres://a:b@db-in-docker:5432/x' }), '--check'); assert.equal(inside.code, 0); assert.match(inside.out, /"db-in-docker" looks like a container name/);
+test('settings: shows the lines to add, and never writes to the file', () => {
+  const dir = app({ '.env.example': 'OLD=1\nPORT=3000\nTITLE="My shop"\nSTRIPE_KEY=\n', '.env': 'OLD=mine' }), r = upfirst(dir, ...say('app'));
+  assert.match(r.out, /3 settings in \.env\.example are not in your \.env\n +Add these lines:\n +PORT=3000\n +TITLE='My shop'\n +STRIPE_KEY=<your value>\n/);
+  assert.match(r.out, /app\n$/);
+  assert.equal(fs.readFileSync(path.join(dir, '.env'), 'utf8'), 'OLD=mine');
 });
 
-test('--check changes nothing and fails when something is missing', () => {
-  const dir = app({ '.env.example': 'A=1\n' }), r = upfirst(dir, '--check'); assert.equal(r.code, 1); assert.ok(!fs.existsSync(path.join(dir, '.env')));
+test('settings: with no .env at all, it gives the command to make one', () => {
+  const dir = app({ '.env.example': 'A=1\n' }), r = upfirst(dir);
+  assert.equal(r.code, 1);
+  assert.match(r.out, /There is no \.env file\n +Make one: (cp|copy) \.env\.example \.env/);
+  assert.ok(!fs.existsSync(path.join(dir, '.env')));
 });
 
-test('it fixes, then runs your command and passes on its exit code', () => {
-  const dir = app({ '.env.example': 'A=1\n' }), r = upfirst(dir, process.execPath, '-e', 'console.log("app " + require("fs").readFileSync(".env", "utf8")); process.exit(7)');
-  assert.equal(r.code, 7); assert.match(r.out, /made \.env with 1 default[\s\S]*✓ Ready[\s\S]*app A=1/);
+test('settings: one you have in another .env file, or turned off, is not missing', async () => {
+  assert.deepEqual(await need(app({ '.env.example': 'A=1\nB=2\nC=3\n', '.env': '# B=2', '.env.local': 'A=9', '.env.staging': 'C=1' })), []);
 });
 
-test('a failed step stops before the app starts', () => {
-  const dir = app({ 'package.json': { dependencies: { a: 'file:./nowhere/a.tgz' } } }), r = upfirst(dir, process.execPath, '-e', 'console.log("APP STARTED")');
-  assert.equal(r.code, 1); assert.doesNotMatch(r.out, /APP STARTED/);
+test('settings: not asked for when a secrets tool provides them', async () => {
+  const r = await look(app({ 'package.json': { scripts: { dev: 'doppler run -- node server.js' } }, '.env.example': 'A=1' }), 'npm', 'run', 'dev');
+  assert.deepEqual(r.need, []);
+  assert.match(r.notes[0], /doppler/);
 });
 
-test('node: reads the version range the way npm does', () => {
-  for (const r of ['>=22', '>= 22.19.0', '22', '22.x', '^22.11 || ^24 || >=26', '~22.24', '>=20 <23', '*', 'lts/*', '20 - 22']) assert.ok(fits(r, '22.24.0'), r);
-  for (const r of ['>=24', '24', '^22.25.0', '^20.1.0 || >=24', '>=26.0.0 <27', '<22', '~22.23', '>22']) assert.ok(!fits(r, '22.24.0'), r);
+test('it works from a subfolder', async () => {
+  const dir = app({ 'package.json': {}, '.env.example': 'A=1', '.env': 'B=1', 'src/deep/file.js': '' });
+  assert.deepEqual(await kinds(path.join(dir, 'src/deep')), ['settings']);
+});
+
+// ---------- services
+
+test('services: only addresses on this computer, with the usual port when none is given', () => {
+  assert.deepEqual(addresses({ A: 'redis://localhost', B: 'postgres://u:p@db.example.com/x', REDIS_HOST: '127.0.0.1', REDIS_PORT: '6380' }).map(a => a.port), [6379, 6380]);
+  assert.ok(isLocal('127.0.0.1') && isLocal('[::1]') && !isLocal('localhost.example.com') && !isLocal('10.0.0.5'));
+});
+
+test('services: a running one is left alone', async () => {
+  const server = net.createServer(c => c.on('error', () => {})).listen(0, '127.0.0.1');
+  await new Promise(done => server.on('listening', done));
+  assert.deepEqual(await need(app({ '.env': `REDIS_URL=redis://127.0.0.1:${server.address().port}` })), []);
+  server.close();
+});
+
+test('services: starts only what the settings point to, and never the app itself', { skip: !has('docker') && 'needs docker' }, async () => {
+  const compose = 'services:\n    db:\n        image: postgres\n        ports: ["${DB_PORT:-59991}:5432"]\n    cache:\n        image: redis\n        ports:\n            - 59992:6379\n    web:\n        image: web\n        ports:\n            - target: 3000\n              published: 59993\n';
+  const files = { '.env': 'DATABASE_URL=postgres://a:b@localhost:59991/x\nAPP_URL=http://localhost:59993' };
+  const [x, ...rest] = await need(app({ ...files, 'compose.yml': compose }));
+  assert.equal(x.run, 'docker compose up -d --wait db');
+  assert.equal(rest.length, 0);
+  const scripted = app({ ...files, 'infra/dev.yml': compose, 'package.json': { scripts: { up: 'docker compose -p shop -f infra/dev.yml up -d', reset: 'docker compose down -v' } } });
+  assert.equal((await need(scripted))[0].run, 'docker compose -p shop -f infra/dev.yml up -d --wait db');
+});
+
+// ---------- node
+
+test('node: reads version ranges the way npm does', () => {
+  for (const range of ['>=22', '>= 22.19.0', '22', '22.x', '^22.11 || ^24 || >=26', '~22.24', '>=20 <23', '*', 'lts/*', '20 - 22']) assert.ok(fits(range, '22.24.0'), range);
+  for (const range of ['>=24', '24', '^22.25.0', '^20.1.0 || >=24', '>=26.0.0 <27', '<22', '~22.23', '>22']) assert.ok(!fits(range, '22.24.0'), range);
 });
 
 test('node: a pinned version is only a problem when the range does not allow yours', () => {
-  const f = (engines, rc) => { const root = app({ 'package.json': { engines }, ...(rc && { '.nvmrc': rc }) }); return node({ root }, root, '22.24.0').map(x => x.tell); };
-  assert.deepEqual([f({ node: '>=22' }, '24'), f({ node: '>=24' }), f(undefined, 'v26.15.1'), f({}, 'lts/*')], [[], ['Switch with: nvm install 24'], ['Switch with: nvm install 26'], []]);
+  const f = (engines, pinned) => { const root = app({ 'package.json': { engines }, ...(pinned && { '.nvmrc': pinned }) }); return node({ app: root, root }, '22.24.0').need?.[0].tell[0]; };
+  assert.equal(f({ node: '>=22' }, '24'), undefined);
+  assert.match(f({ node: '>=24' }), /nvm install 24/);
+  assert.match(f(undefined, 'v26.15.1'), /nvm install 26/);
+  assert.equal(f({}, 'lts/*'), undefined);
 });
 
-test('port: found in the script, the framework, PORT or the app address, and never guessed', () => {
-  const dir = app({ 'package.json': { scripts: { dev: 'npm run codegen && npm run web', codegen: 'x', web: 'next dev -p 3100', plain: 'next dev', api: 'node server.js', build: 'vite build' } } }), p = (args, vars = {}) => appPort(args.split(' '), dir, vars);
-  assert.deepEqual([p('npm run web'), p('pnpm plain'), p('npm run api', { PORT: '8080' }), p('npm run api', { APP_URL: 'http://localhost:4000' })], [3100, 3000, 8080, 4000]);
-  assert.deepEqual([p('npm run api'), p('npm run build'), p('npm run api', { STRIPE_URL: 'http://localhost:4000', APP_URL: 'https://example.com' })], [null, null, null]);
+// ---------- port
+
+test('port: found in the script, the tool\'s config, PORT or the app\'s address, and never guessed', () => {
+  const dir = app({ 'vite.config.ts': 'export default { server: { port: 3999 } }', 'package.json': { scripts: { dev: 'npm run codegen && npm run web', codegen: 'x', web: 'next dev -p 3100', plain: 'next dev', vite: 'vite', start: 'node server.js', test: 'vitest', build: 'vite build' } } });
+  const p = (command, vars = {}) => appPort(unfold(command.split(' '), dir), dir, vars);
+  assert.deepEqual([p('npm run web'), p('npm run dev'), p('pnpm plain'), p('npm run vite'), p('npm start', { PORT: '8080' }), p('npm start', { APP_URL: 'http://localhost:4000' })], [3100, 3100, 3000, 3999, 8080, 4000]);
+  assert.deepEqual([p('npm start'), p('npm run build'), p('npm test', { PORT: '8080' }), p('npm start', { STRIPE_URL: 'http://localhost:4000', APP_URL: 'https://example.com' }), p('docker run -p 3000:80 x')], [null, null, null, null, null]);
 });
 
 test('port: says what is using it and how to stop it, and leaves it running', async () => {
-  const s = net.createServer(c => c.on('error', () => {})).listen(0); await new Promise(r => s.on('listening', r)); const n = s.address().port;
-  const x = await port(['node', 'x.js', '--port', String(n)], os.tmpdir(), {}); assert.match(x.say, new RegExp(`^Port ${n} is`)); assert.ok(x.tell && !x.run); assert.ok(s.listening);
-  if (!spawnSync('lsof', ['-v']).error) assert.equal(x.tell, `To stop it: kill ${process.pid}`);
-  assert.equal(await port(['node', 'x.js', '--port', '1'], os.tmpdir(), {}), null); s.close();
+  const server = net.createServer(c => c.on('error', () => {})).listen(0);
+  await new Promise(done => server.on('listening', done));
+  const n = server.address().port, f = p => port({ cwd: os.tmpdir(), app: os.tmpdir() }, { text: `node x.js --port ${p}`, names: [] }, {});
+  const [x] = (await f(n)).need;
+  assert.match(x.say, new RegExp(`^Port ${n} is`));
+  assert.ok(!x.run && server.listening);
+  if (has('lsof') || !spawnSync('lsof', ['-v']).error) assert.equal(x.tell[0], `To stop it: kill ${process.pid}`);
+  assert.equal((await f(1)).need, undefined);
+  server.close();
 });
 
-test('"skip" in package.json turns a check off', async () => assert.deepEqual(
-  await kinds(app({ 'package.json': { upfirst: { skip: ['env'] } }, '.env.example': 'A=1' })), []));
+// ---------- the command
 
-test('"skip" can also name one setting or one service', async () => {
-  const dir = app({ 'package.json': { upfirst: { skip: ['B', 'cache', 'QUEUE'] } }, '.env.example': 'A=1\nB=2\n', '.env': 'X=redis://localhost:59992\nQUEUE=amqp://localhost:59994', 'compose.yml': 'services:\n  cache:\n    image: redis\n    ports:\n      - 59992:6379\n' });
-  const all = await check(dir); assert.deepEqual(all.map(x => x.names), [['A']]);
+test('it says what it checked, and never says Ready when it checked nothing', () => {
+  assert.match(upfirst(app(npm('1.0.0', '1.0.0')), '--check').out, /^✓ Ready \(checked packages\)\n$/);
+  assert.match(upfirst(app({ 'main.py': '' }), '--check').out, /^Nothing to check here/);
 });
+
+test('it says so when the database could not be checked', () => {
+  const f = files => upfirst(app({ 'migrations/1_a.js': '', ...files }), '--check').out;
+  assert.match(f({ 'knexfile.js': "module.exports = { connection: require('config').get('db') }" }), /Database not checked: no Postgres address/);
+  assert.match(f({ 'knexfile.js': '', '.env': 'DATABASE_URL=postgres://a:b@db-in-docker:5432/x' }), /"db-in-docker" looks like a container name/);
+  assert.match(f({}), /Database not checked: upfirst doesn't know the tool that made migrations/);
+  assert.match(f({ 'prisma/migrations/migration_lock.toml': '', 'node_modules/prisma/package.json': { version: '8.0.1' } }), /doesn't support Prisma 8 yet/);
+});
+
+test('--check changes nothing and fails when something is missing', () => {
+  const dir = app({ 'package.json': { dependencies: { tiny: 'file:./tiny' } }, 'tiny/package.json': { name: 'tiny', version: '1.0.0' } });
+  assert.equal(upfirst(dir, '--check').code, 1);
+  assert.deepEqual(fs.readdirSync(dir).sort(), ['.git', 'package.json', 'tiny']);
+});
+
+test('it fixes, says what is left, runs your command and passes on its exit code', () => {
+  const dir = app({ 'package.json': { dependencies: { tiny: 'file:./tiny' } }, 'tiny/package.json': { name: 'tiny', version: '1.0.0' }, '.env.example': 'A=1\n', '.env': '' });
+  const r = upfirst(dir, process.execPath, '-e', 'console.log("app"); process.exit(7)');
+  assert.equal(r.code, 7);
+  assert.match(r.out, /→ npm install --no-save[\s\S]*Still up to you:\n {2}• 1 setting in \.env\.example is not in your \.env\n +Add this line: A=1\napp\n$/);
+  assert.ok(!fs.existsSync(path.join(dir, 'package-lock.json')));
+});
+
+test('a failed step stops before the app starts', () => {
+  const r = upfirst(app({ 'package.json': { dependencies: { a: 'file:./nowhere/a.tgz' } } }), ...say('APP STARTED'));
+  assert.equal(r.code, 1);
+  assert.doesNotMatch(r.out, /APP STARTED/);
+});
+
+test('"skip" turns off a check, one setting or one service', async () => {
+  assert.deepEqual(await need(app({ 'package.json': { upfirst: { skip: ['settings'] } }, '.env.example': 'A=1' })), []);
+  const dir = app({ 'package.json': { upfirst: { skip: ['B', 'QUEUE'] } }, '.env.example': 'A=1\nB=2\n', '.env': 'QUEUE=amqp://localhost:59994' });
+  assert.deepEqual((await need(dir)).map(x => x.tell[0]), ['Add this line: A=1']);
+});
+
+// ---------- database
 
 test('database', { skip: !DB && 'set UPFIRST_TEST_DB to run these' }, async t => {
-  const { default: pg } = await import('pg'), name = `upfirst_test_${process.pid}`, admin = new pg.Client(DB); await admin.connect(); await admin.query(`create database ${name}`);
-  const url = Object.assign(new URL(DB), { pathname: `/${name}` }).href, db = new pg.Client(url); await db.connect();
-  const knex = { '.env': `DATABASE_URL=${url}`, 'knexfile.js': 'export default { connection: process.env.DATABASE_URL }', 'migrations/1_a.js': '', 'migrations/2_b.js': '' };
+  const { default: pg } = await import('pg'), name = `upfirst_test_${process.pid}`;
+  const admin = new pg.Client(DB);
+  await admin.connect();
+  await admin.query(`create database ${name}`);
+  const url = Object.assign(new URL(DB), { pathname: `/${name}` }).href, db = new pg.Client(url);
+  await db.connect();
   t.after(async () => { await db.end(); await admin.query(`drop database ${name} with (force)`); await admin.end(); });
 
-  await t.test('an empty database needs every change', async () => { const [x] = await check(app(knex)); assert.deepEqual([x.names, x.ask], [['1_a.js', '2_b.js'], null]); });
-  await t.test('tables made another way are left alone', async () => { await db.query('create table orders(id int)'); const [x, ...rest] = await check(app(knex)); assert.ok(x.note && !x.run); assert.equal(rest.length, 0); });
-  await t.test('only the new change is reported', async () => { await db.query("create table knex_migrations(name text); insert into knex_migrations values ('1_a.js')"); assert.deepEqual((await check(app(knex)))[0].names, ['2_b.js']); });
-  await t.test('without a yes, a database with tables in it is not changed', () => { const r = upfirst(app(knex)); assert.equal(r.code, 1); assert.match(r.out, /Not applied/); assert.doesNotMatch(r.out, /→/); });
-  await t.test("another project's database on the same address is never touched", () => { const { 'migrations/1_a.js': _, 'migrations/2_b.js': __, ...rest } = knex, r = upfirst(app({ ...rest, 'migrations/9_mine.js': '' }), '--yes'); assert.equal(r.code, 1); assert.match(r.out, /looks like another project's/); assert.doesNotMatch(r.out, /→/); });
-  await t.test('Prisma: a failed or rolled back change is not applied', async () => {
-    await db.query("create table _prisma_migrations(migration_name text, finished_at timestamptz, rolled_back_at timestamptz); insert into _prisma_migrations values ('1_a', now(), null), ('2_b', null, null)");
-    const [x] = await check(app({ '.env': `MAIN_DB=${url}`, 'prisma/schema.prisma': 'datasource db {\n  provider = "postgresql"\n  url = env("MAIN_DB")\n}', 'prisma/migrations/migration_lock.toml': '', 'prisma/migrations/1_a/migration.sql': '', 'prisma/migrations/2_b/migration.sql': '' }));
-    assert.deepEqual([x.names, x.run], [['2_b'], 'npx prisma migrate deploy && npx prisma generate']);
+  const config = "export default { connection: process.env.DATABASE_URL }";
+  const knex = { '.env': `DATABASE_URL=${url}`, 'knexfile.js': config, 'migrations/1_a.js': '', 'migrations/2_b.js': '' };
+  const found = async files => (await need(app(files)))[0]?.say.match(/\((.*)\)/)?.[1];
+
+  await t.test('an empty database needs every change, and has nothing to lose', async () => {
+    const [x] = await need(app(knex));
+    assert.match(x.say, /2 database changes have not been applied \(1_a\.js, 2_b\.js\)/);
+    assert.ok(!x.ask);
+  });
+  await t.test('tables made another way are left alone', async () => {
+    await db.query('create table orders(id int)');
+    const r = await look(app(knex));
+    assert.deepEqual(r.need, []);
+    assert.match(r.notes[0], /nothing to compare/);
+  });
+  await t.test('only the new change is reported', async () => {
+    await db.query("create table knex_migrations(name text); insert into knex_migrations values ('1_a.js')");
+    assert.equal(await found(knex), '2_b.js');
+  });
+  await t.test('a database with tables in it is not changed without a yes', () => {
+    const r = upfirst(app(knex));
+    assert.equal(r.code, 1);
+    assert.match(r.out, /Not applied, because nobody is here to say yes\. To do it yourself: npx --no knex migrate:latest/);
+    assert.doesNotMatch(r.out, /→/);
+  });
+  await t.test('a database that does not exist is explained', async () => {
+    const [x] = await need(app({ ...knex, '.env': `DATABASE_URL=${url.replace(name, 'not_there')}` }));
+    assert.match(x.say, /There is no database called not_there/);
+  });
+  await t.test("another project's database is never touched", () => {
+    const r = upfirst(app({ '.env': knex['.env'], 'knexfile.js': config, 'migrations/9_mine.js': '' }), '--yes');
+    assert.equal(r.code, 1);
+    assert.match(r.out, /looks like another project's/);
+    assert.doesNotMatch(r.out, /→/);
+  });
+  await t.test('Knex: its own table name is read from the config', async () => {
+    await db.query("create table changes(name text); insert into changes values ('1_a.js'), ('2_b.js')");
+    assert.equal(await found({ ...knex, 'knexfile.js': `${config}\n// \nconst migrations = { tableName: 'changes' }` }), undefined);
+  });
+  await t.test('Prisma: reads the setting and the schema it uses, and a failed change is not applied', async () => {
+    await db.query("create schema shop; create table shop._prisma_migrations(migration_name text, finished_at timestamptz, rolled_back_at timestamptz); insert into shop._prisma_migrations values ('1_a', now(), null), ('2_b', null, null)");
+    const files = { '.env': `MAIN_DB=${url}?schema=shop`, 'prisma/schema.prisma': 'datasource db {\n  provider = "postgresql"\n  url = env("MAIN_DB")\n}', 'prisma/migrations/migration_lock.toml': '', 'prisma/migrations/1_a/migration.sql': '', 'prisma/migrations/2_b/migration.sql': '' };
+    const [x] = await need(app(files));
+    assert.match(x.say, /\(2_b\)/);
+    assert.equal(x.run, 'npx --no prisma migrate deploy && npx --no prisma generate');
+  });
+  await t.test('Drizzle: both the old and the new folder layout', async () => {
+    await db.query('create schema drizzle; create table drizzle.__drizzle_migrations(created_at bigint); insert into drizzle.__drizzle_migrations values (1000)');
+    assert.equal(await found({ '.env': knex['.env'], 'drizzle/meta/_journal.json': { entries: [{ tag: '0000_a', when: 1000 }, { tag: '0001_b', when: 2000 }] } }), '0001_b');
+    await db.query("alter table drizzle.__drizzle_migrations add name text; update drizzle.__drizzle_migrations set name = '20260101000000_a'");
+    const folder = name => ({ [`drizzle/${name}/migration.sql`]: '', [`drizzle/${name}/snapshot.json`]: '' });
+    assert.equal(await found({ '.env': knex['.env'], ...folder('20260101000000_a'), ...folder('20260102000000_b') }), '20260102000000_b');
   });
 });

@@ -1,69 +1,148 @@
 import path from 'node:path';
-import { has, read, json } from './files.js';
+import { spawnSync } from 'node:child_process';
+import { has, read, json, list } from './project.js';
 
-// Each function returns the packages whose installed version is not the one in the lockfile.
-const compare = {
-  npm(root, lock) {
-    const want = json(lock)?.packages ?? {}, got = json(path.join(root, 'node_modules/.package-lock.json'))?.packages;
-    if (!got) return [];
-    return Object.entries(want)
-      .filter(([k, v]) => k.includes('node_modules/') && !v.link && !v.optional && !v.devOptional && !v.peer && got[k]?.version !== v.version)
-      .map(([k]) => k.split('node_modules/').at(-1));
-  },
-  pnpm(root, lock) {
-    const app = s => s?.split(/^---\s*$/m).at(-1); // the first section can list pnpm's own tools
-    const got = app(read(path.join(root, 'node_modules/.pnpm/lock.yaml'))), want = app(read(lock));
-    if (got == null || got === want) return [];
-    const versions = s => {
-      const m = new Map(), body = s.match(/^packages:\n([\s\S]*?)(?=^\S|(?![\s\S]))/m)?.[1] ?? '';
-      for (const [, name, v] of body.matchAll(/^  '?(@?[^@'\s]+)@([^:'(]+)[^:]*'?:/gm)) m.set(name, (m.get(name) ?? new Set()).add(v));
-      return m;
-    };
-    const direct = s => new Set([...(s.match(/^importers:\n([\s\S]*?)(?=^\S)/m)?.[1] ?? '').matchAll(/^      '?([^\s':]+)'?:\n        specifier: .*\n        version: (\S+)/gm)].map(m => m[1] + ' ' + m[2]));
-    const now = versions(want), old = versions(got), out = new Set(), had = direct(got);
-    for (const d of direct(want)) if (!had.has(d) && !/ (link|file|workspace):/.test(d)) out.add(d.split(' ')[0]);
-    // pnpm leaves out packages nobody uses, so a missing one only counts when it replaced another version
-    for (const [name, vs] of now) if (old.has(name) && [...old.get(name)].some(v => !vs.has(v)) && [...vs].some(v => !old.get(name).has(v))) out.add(name);
-    return [...out];
-  },
-  yarn(root, lock) {
-    const text = read(lock), v1 = json(path.join(root, 'node_modules/.yarn-integrity')), state = read(path.join(root, 'node_modules/.yarn-state.yml'));
-    const name = s => s.replace(/^"/, '').replace(/(.)@.*$/s, '$1');
-    if (v1?.lockfileEntries) {
-      const out = new Set();
-      for (const [, keys, body] of text.matchAll(/^(\S.*):\n((?:[ \t].*\n?)+)/gm)) {
-        const url = body.match(/resolved "([^"]+)"/)?.[1];
-        for (const k of keys.split(', ')) { const key = k.replaceAll('"', ''); if (url && v1.lockfileEntries[key] !== url) out.add(name(key)); }
-      }
-      return [...out];
-    }
-    if (state) {
-      const got = new Set([...state.matchAll(/^"([^"]+)":/gm)].map(m => m[1].replace(/@virtual:[^#]*#/, '@').replace(/::.*$/, ''))), conditional = /^  conditions:/m;
-      const names = new Set([...got].map(name)), out = new Set();
-      for (const block of text.split(/\n\n/)) {
-        const r = block.match(/^  resolution: "([^"]+@npm:[^"]+)"/m)?.[1]?.replace(/::.*$/, '');
-        if (r && !conditional.test(block) && !got.has(r) && ![...got].some(g => g.startsWith(r))) out.add(name(r));
-      }
-      return names.size ? [...out] : [];
-    }
-    return [];
-  },
-  bun(root, lock) {
-    const text = lock.endsWith('.lock') ? read(lock) : null; if (!text) return [];
-    const own = [...Object.keys(json(path.join(root, 'package.json'))?.dependencies ?? {}), ...Object.keys(json(path.join(root, 'package.json'))?.devDependencies ?? {})];
-    return own.filter(n => {
-      const v = text.match(new RegExp(`^    "${n.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')}": \\["[^"]*?@(\\d[^"]*)"`, 'm'))?.[1];
-      return v && json(path.join(root, 'node_modules', n, 'package.json'))?.version !== v;
-    });
-  },
+// None of these change the lockfile.
+const INSTALL = {
+  npm: 'npm install --no-save',
+  pnpm: 'pnpm install --frozen-lockfile',
+  yarn: 'yarn install --immutable',
+  yarn1: 'yarn install --frozen-lockfile',
+  bun: 'bun install --frozen-lockfile',
 };
 
-export function packages({ root, lock, pm }) {
-  if (!has(path.join(root, 'package.json')) || has(path.join(root, '.pnp.cjs'))) return [];
-  const fix = { run: `${pm} install`, cwd: root };
-  const own = json(path.join(root, 'package.json')) ?? {};
-  if (!has(path.join(root, 'node_modules'))) return Object.keys({ ...own.dependencies, ...own.devDependencies }).length || own.workspaces || has(path.join(root, 'pnpm-workspace.yaml')) ? [{ kind: 'packages', say: 'Packages are not installed', ...fix }] : [];
-  const off = lock ? compare[pm](root, lock) : [];
-  if (!off.length) return [];
-  return [{ kind: 'packages', names: off, say: `${off.length} package${off.length > 1 ? 's are' : ' is'} missing or out of date (${off.slice(0, 3).join(', ')}${off.length > 3 ? ', …' : ''})`, ...fix }];
+export function packages({ app, root, lock, pm }) {
+  const own = json(path.join(root, 'package.json')) ?? json(path.join(app, 'package.json'));
+  if (!own) return {};
+  if (has(path.join(root, '.pnp.cjs'))) return { notes: ["Packages not checked: this project uses Yarn Plug'n'Play"] };
+
+  const text = lock?.endsWith('.lockb') ? null : lock && read(lock);
+  const run = INSTALL[pm === 'yarn' && !/^__metadata:/m.test(text ?? '') ? 'yarn1' : pm];
+  const need = say => ({ checked: 'packages', need: [{ kind: 'packages', say, run, cwd: root }] });
+
+  if (!has(path.join(root, 'node_modules'))) {
+    const uses = own.workspaces || has(path.join(root, 'pnpm-workspace.yaml')) || Object.keys({ ...own.dependencies, ...own.devDependencies }).length;
+    return uses ? need('Packages are not installed') : { checked: 'packages' };
+  }
+  const old = [...new Set([...absent(app, root), ...absent(root, root), ...(text ? outdated[pm](root, text) : [])])];
+  if (!old.length) return { checked: 'packages' };
+  const names = old.filter(Boolean);
+  if (!names.length) return need('Packages are out of date');
+  return need(`${names.length} package${names.length > 1 ? 's are' : ' is'} missing or out of date (${names.slice(0, 3).join(', ')}${names.length > 3 ? ', …' : ''})`);
 }
+
+// Packages named in package.json that are simply not there, whatever the lockfile says.
+function absent(dir, root) {
+  const own = json(path.join(dir, 'package.json')) ?? {};
+  const names = Object.keys({ ...own.dependencies, ...(process.env.NODE_ENV === 'production' ? {} : own.devDependencies) });
+  const places = [];
+  for (let d = dir; ; d = path.dirname(d)) { places.push(path.join(d, 'node_modules')); if (d === root || path.dirname(d) === d) break; }
+  return names.filter(name => !own.optionalDependencies?.[name] && !places.some(place => has(path.join(place, name))));
+}
+
+// The version that code in this folder would really load.
+function loaded(dir, root, name) {
+  for (let d = dir; ; d = path.dirname(d)) {
+    const version = json(path.join(d, 'node_modules', name, 'package.json'))?.version;
+    if (version || d === root || path.dirname(d) === d) return version?.replace(/^[v=]+/, '');
+  }
+}
+
+// Compares the lockfile with the record that each package manager keeps in node_modules.
+const outdated = {
+  npm(root, text) {
+    const got = json(path.join(root, 'node_modules/.package-lock.json'))?.packages;
+    if (!got) return [];
+    return Object.entries(JSON.parse(text).packages ?? {})
+      .filter(([where, p]) => where.includes('node_modules/') && !p.link && !p.optional && !p.devOptional && !p.peer)
+      .filter(([where, p]) => got[where]?.version !== p.version || (/^git/.test(p.resolved ?? '') && got[where].resolved !== p.resolved))
+      .map(([where]) => where.split('node_modules/').at(-1));
+  },
+
+  pnpm(root, text) {
+    const app = yaml => yaml?.split(/^---\s*$/m).at(-1); // the first part can list pnpm's own tools
+    const got = app(read(path.join(root, 'node_modules/.pnpm/lock.yaml')));
+    if (got == null || got === app(text)) return [];
+    // They can differ for good reasons, such as installing only one app, so pnpm has the last word.
+    const major = Number(read(path.join(root, 'node_modules/.modules.yaml'))?.match(/packageManager["']?: ["']?pnpm@(\d+)/)?.[1]);
+    if (major >= 10) {
+      const asked = spawnSync('pnpm', ['--config.verify-deps-before-run=error', 'exec', 'node', '-e', '0'], { cwd: root, stdio: 'ignore', shell: process.platform === 'win32' });
+      if (asked.status === 0) return [];
+    }
+    const direct = yaml => new Map([...(yaml.match(/^importers:\n([\s\S]*?)(?=^\S)/m)?.[1] ?? '').matchAll(/^ {6}'?([^\s':]+)'?:\n {8}specifier: .*\n {8}version: (\S+)/gm)].map(m => [m[1] + ' ' + m[2], m[1]]));
+    const have = direct(got);
+    const names = [...direct(app(text))].filter(([key]) => !have.has(key) && !/ (link|file|workspace):/.test(key)).map(([, name]) => name);
+    return names.length ? names : ['']; // something deeper changed, so there is no useful name to show
+  },
+
+  yarn(root, text) {
+    const nameOf = key => key.replace(/^(.[^@]*)@.*$/s, '$1');
+    const v1 = json(path.join(root, 'node_modules/.yarn-integrity'))?.lockfileEntries;
+    if (v1) {
+      return [...text.matchAll(/^(\S.*):\n((?:[ \t].*\n?)+)/gm)].flatMap(([, keys, body]) => {
+        const url = body.match(/resolved "([^"]+)"/)?.[1];
+        return keys.split(', ').map(k => k.replaceAll('"', '')).filter(key => url && v1[key] !== url).map(nameOf);
+      });
+    }
+    // yarn's pnpm-style layout keeps no record, and can leave an old one behind, so there the packages themselves are read
+    const pnpmStyle = /^nodeLinker: *["']?pnpm\b/m.test(read(path.join(root, '.yarnrc.yml')) ?? '');
+    const state = pnpmStyle ? null : read(path.join(root, 'node_modules/.yarn-state.yml'));
+    const clean = id => id.replace(/@virtual:[^#]*#/, '@').replace(/(@npm:[^#]*?)::.*$/, '$1');
+    const got = new Set();
+    for (const { name: dir } of pnpmStyle ? list(path.join(root, 'node_modules/.store')) : []) {
+      const own = json(path.join(root, 'node_modules/.store', dir, 'package/package.json'));
+      if (own) got.add(`${own.name}@npm:${own.version}`);
+    }
+    if (!state && !got.size) return [];
+    for (const [, id] of (state ?? '').matchAll(/^"([^"]+)":/gm)) {
+      // A patched package stands in for the original, so both count as installed.
+      for (let now = clean(id), last; now && now !== last;) {
+        got.add(now);
+        last = now;
+        now = decodeURIComponent(now.match(/@patch:([^#]+)#/)?.[1] ?? '');
+      }
+    }
+    const blocks = text.split(/\n\n/).filter(block => / {2}resolution: /.test(block)).map(block => ({
+      keys: block.match(/^"?(.+?)"?:\n/m)[1].split(', '),
+      id: clean(block.match(/^ {2}resolution: "([^"]+)"/m)[1]),
+      otherSystem: /^ {2}conditions:/m.test(block),
+      version: block.match(/^ {2}version: "?([^"\n]+)/m)?.[1],
+      needs: [...(block.match(/^ {2}dependencies:\n((?: {4}.*\n?)+)/m)?.[1] ?? '').matchAll(/^ {4}"?([^":]+)"?: "?([^"\n]+)"?/gm)]
+        .map(([, name, range]) => `${name}@${/^[a-z+]+:/.test(range) ? range : 'npm:' + range}`),
+    }));
+    // The lockfile also lists packages for other systems. Only what something installed here asks for is missing.
+    const keys = new Map(blocks.flatMap(b => b.keys.map(key => [key, b])));
+    const asked = new Set(blocks.filter(b => got.has(b.id) || b.id.includes('@workspace:')).flatMap(b => b.needs));
+    const replaced = new Set([...asked].filter(key => !keys.has(key)).map(nameOf)); // by "resolutions" in package.json
+    const missing = blocks.filter(b => !b.otherSystem && (state ? /@(npm|patch):/ : /@npm:/).test(b.id) && !got.has(b.id))
+      .filter(b => b.keys.some(key => asked.has(key) || replaced.has(nameOf(key))))
+      .map(b => nameOf(b.id));
+    // Both versions can be there while an app still loads the old one.
+    const wrong = blocks.filter(b => b.id.includes('@workspace:')).flatMap(b => b.needs.filter(key => {
+      const want = keys.get(key), have = want?.id.includes('@npm:') && loaded(path.join(root, b.id.split('@workspace:')[1]), root, nameOf(key));
+      return have && have !== want.version;
+    }).map(nameOf));
+    return [...missing, ...wrong];
+  },
+
+  bun(root, text) {
+    let lock;
+    try { lock = JSON.parse(text.replace(/,(\s*[\]}])/g, '$1')); } catch { return []; }
+    const all = Object.entries(lock.packages ?? {}).map(([key, [id, , info]]) => ({ key, name: id.replace(/(.)@.*$/, '$1'), version: id.replace(/^.[^@]*@/, ''), otherSystem: info?.os || info?.cpu }))
+      .filter(p => /^\d/.test(p.version) && !p.otherSystem);
+    const find = new Map(all.map(p => [p.key, p]));
+    // What each app asks for itself has to be there, in that version.
+    const direct = Object.entries(lock.workspaces ?? {}).flatMap(([dir, own]) => Object.keys({ ...own.dependencies, ...own.devDependencies }).filter(name => {
+      const want = (dir && find.get(`${own.name}/${name}`)) || find.get(name);
+      return want && !own.optionalDependencies?.[name] && loaded(path.join(root, dir), root, name) !== want.version;
+    }));
+    // Of the rest, it's enough to look for old versions. New ones only come in when something above them changed.
+    const store = list(path.join(root, 'node_modules/.bun')).map(e => e.name.replaceAll('+', '/'));
+    const deeper = all.filter(p => {
+      if (!store.length) { const have = p.key === p.name && json(path.join(root, 'node_modules', p.name, 'package.json'))?.version; return have && have !== p.version; }
+      const same = store.filter(dir => dir.startsWith(p.name + '@'));
+      return same.length && !same.some(dir => dir === `${p.name}@${p.version}` || dir.startsWith(`${p.name}@${p.version}/`));
+    }).map(p => p.name);
+    return [...direct, ...deeper];
+  },
+};
