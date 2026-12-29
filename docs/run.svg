@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="884" height="548" viewBox="0 0 720 446" role="img" aria-label="upfirst finds a missing package, a stopped Redis and a database change, fixes them and starts the app">
+<style>text{font:13.5px ui-monospace,SFMono-Regular,Menlo,Consolas,"DejaVu Sans Mono","Liberation Mono",monospace;white-space:pre}.t{fill:#d6dbe1}.m{fill:#8b95a1}.p{fill:#fff}.g{fill:#6fcf8e}.y{fill:#e8c063}</style>
+<rect x=".5" y=".5" width="719" height="445" rx="10" fill="#0f1419" stroke="#2b333d"/>
+<path d="M1 36.5H719" stroke="#2b333d"/><text class="m" x="360" y="23" text-anchor="middle">upfirst</text>
+<text x="22" y="62" xml:space="preserve"><tspan class="p">$ upfirst bun run dev</tspan></text>
+<text x="22" y="102" xml:space="preserve"><tspan class="t">Getting this app ready:</tspan></text>
+<text x="22" y="122" xml:space="preserve"><tspan class="t">  </tspan><tspan class="y">•</tspan><tspan class="t"> 1 package is missing or out of date (zod)</tspan></text>
+<text x="22" y="142" xml:space="preserve"><tspan class="t">  </tspan><tspan class="y">•</tspan><tspan class="t"> redis (port 6379) is not running</tspan></text>
+<text x="22" y="162" xml:space="preserve"><tspan class="t">  </tspan><tspan class="y">•</tspan><tspan class="t"> 1 database change has not been applied (0001_add_teams)</tspan></text>
+<text x="22" y="202" xml:space="preserve"><tspan class="t">Run </tspan><tspan class="g">bun install --frozen-lockfile</tspan><tspan class="t">? [Y/n] </tspan><tspan class="p">y</tspan></text>
+<text x="22" y="222" xml:space="preserve"><tspan class="g">+</tspan><tspan class="t"> zod</tspan><tspan class="m">@4.6.7</tspan></text>
+<text x="22" y="242" xml:space="preserve"><tspan class="g">1</tspan><tspan class="t"> package installed </tspan><tspan class="m">[8.00ms]</tspan></text>
+<text x="22" y="282" xml:space="preserve"><tspan class="t">Run </tspan><tspan class="g">docker compose up -d --wait redis</tspan><tspan class="t">? [Y/n] </tspan><tspan class="p">y</tspan></text>
+<text x="22" y="302" xml:space="preserve"><tspan class="t"> </tspan><tspan class="g">✔</tspan><tspan class="t"> Container myapp-redis-1 </tspan><tspan class="g">Healthy</tspan></text>
+<text x="22" y="342" xml:space="preserve"><tspan class="t">Run </tspan><tspan class="g">bunx --no-install drizzle-kit migrate</tspan><tspan class="t"> on myapp at localhost:5432? [Y/n] </tspan><tspan class="p">y</tspan></text>
+<text x="22" y="362" xml:space="preserve"><tspan class="t">[</tspan><tspan class="g">✓</tspan><tspan class="t">] migrations applied successfully!</tspan></text>
+<text x="22" y="402" xml:space="preserve"><tspan class="g">✓ Ready</tspan><tspan class="m"> (checked packages, settings, services, database)</tspan></text>
+<text x="22" y="422" xml:space="preserve"><tspan class="t">Listening on http://localhost:3000</tspan></text>
+</svg>

@@ -88,7 +88,11 @@ async function run({ kind, run, cwd, env }) {
   process.on('SIGINT', wait);
   const [code, signal] = await new Promise(done => child.on('close', (...how) => done(how)));
   process.off('SIGINT', wait);
-  if (code === 0 && !stopped) { if (kind === 'packages') installFinished(cwd); return; } // pnpm 9 says 0 even when it was stopped
+  if (code === 0 && !stopped) { // pnpm 9 says 0 even when it was stopped
+    if (kind === 'packages') installFinished(cwd);
+    console.log(); // some tools leave their last line open
+    return;
+  }
   stopped ||= signal === 'SIGINT' || code === 130;
   const noDocker = /^docker/.test(run) && spawnSync('docker', ['info'], { stdio: 'ignore' }).status !== 0;
   console.log(yellow(stopped ? '\nYou stopped it, so your app was not started.' : noDocker ? '\nDocker is not running, or not installed. Start it, then run this again.' : '\nThat step failed, so your app was not started.'));

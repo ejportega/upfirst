@@ -1,112 +1,81 @@
 # upfirst
 
-You run `git pull`, then start your app:
+**Stop fixing your dev setup one error at a time.**
 
-```
-$ bun run dev
-error: Cannot find package 'zod'
-```
+Put `upfirst` in front of the command that starts your app. It finds missing packages, stopped services and database changes you don't have yet, asks before each fix, then starts your app.
 
-You install it and try again:
+![upfirst finds a missing package, a stopped Redis and a new database change. It asks before fixing each one, then starts the app.](docs/run.svg)
 
-```
-$ bun run dev
-error: connect ECONNREFUSED 127.0.0.1:6379
-```
+<p align="center"><sub>A real run on a small demo app, after pulling new code. Some output of the commands is left out.</sub></p>
 
-You start Redis and try again:
+## Quick start
 
-```
-$ bun run dev
-error: column "team_id" does not exist
-```
+You need Node 20 or newer, and [Bun](https://bun.sh) to install it:
 
-Three errors, one after another, and you haven't written any code yet.
-
-upfirst finds all of it at once, asks before each fix, then starts your app:
-
-```
-$ upfirst bun run dev
-Getting this app ready:
-  • 1 package is missing or out of date (zod)
-  • redis (port 6379) is not running
-  • 1 database change has not been applied (0001_add_teams)
-Run bun install --frozen-lockfile? [Y/n] y
-Run docker compose up -d --wait redis? [Y/n] y
-Run bunx --no-install drizzle-kit migrate on myapp at localhost:5432? [Y/n] y
-✓ Ready (checked packages, settings, services, database)
-Listening on http://localhost:3000
-```
-
-(Each command's own output is left out here. You see it live.)
-
-When nothing is missing, you get one line, `✓ Ready`, and your app starts.
-
-## Install
-
-It isn't on npm yet, so install it from a clone:
-
-```
-git clone https://github.com/ejportega/upfirst.git
+```sh
+git clone https://github.com/ejportega/upfirst
 cd upfirst
 bun install
 bun link
 ```
 
-Then go to your own project and put `upfirst` in front of the command you already use:
+Then go to your own project and start it the way you always do, with `upfirst` in front:
 
-```
-upfirst bun run dev
-upfirst npm run dev
-upfirst pnpm dev
+```sh
+upfirst bun run dev     # or npm run dev, pnpm dev, yarn dev
 ```
 
-You need Node 20 or newer. The project itself doesn't change, so it also works on code that isn't yours.
+There's nothing to configure, and your project doesn't change.
+
+## Why use it
+
+- **You see the problems together.** Without it, you fix the package error, then hit the Redis error, then the database error.
+- **It asks first.** You see the exact command before it runs, and its output while it runs. Say no, and it skips that fix and still starts your app.
+- **It checks what's really there.** It compares your lockfile with `node_modules`, tries to reach each service, and asks your database which changes it already has.
+- **It works on code you just cloned.** It reads the files the project already has, so nobody has to set it up first.
+- **It stays out of the way.** When nothing is missing, you get one line, `✓ Ready`, and your app starts.
 
 ## What it checks
 
-| | What it does |
-|---|---|
-| **Packages** | Compares `node_modules` with your lockfile, and installs what is missing, old or half-installed. Works with npm, pnpm, yarn and bun. |
-| **Services** | Finds the `localhost` addresses in your `.env`, and starts the ones that are off with Docker Compose. |
-| **Database** | Runs the Prisma, Drizzle or Knex migrations that your local Postgres doesn't have yet. |
-| **Settings** | Lists what is in `.env.example` but not in your `.env`. You add them yourself. |
-| **Port** | If another program is using your app's port, shows the command to stop it. |
-| **Node** | Tells you if the project needs a different version, and again if a step fails and that may be why. |
+| Looks for | Where | What it does |
+| --- | --- | --- |
+| Missing, old or half-installed packages | Your lockfile and `node_modules` | Installs them with npm, pnpm, yarn or Bun |
+| Services that are off | `localhost` addresses in your `.env` | Starts them with Docker Compose |
+| Database changes you don't have yet | Prisma, Drizzle or Knex migrations, and your local Postgres | Runs the migrations |
+| Missing settings | `.env.example` and your `.env` | Lists them, and you add them |
+| A port that's taken | The port your app uses | Shows the command to free it |
+| The wrong Node version | `package.json`, `.nvmrc` and `.node-version` | Tells you which one to use |
 
-## What it won't do
+It never edits your `.env`, stops another program or changes a database that isn't on `localhost`.
 
-- Run a command without asking, unless you use `--yes`.
-- Edit your `.env`.
-- Stop another program.
-- Change a database that isn't on `localhost`.
+## Commands and settings
 
-If you say no to a fix, it skips that one and still starts your app.
-
-## Options
-
-```
-upfirst           check and fix, without starting anything
-upfirst --check   only show what is missing
-upfirst --yes     fix without asking, for scripts
+```sh
+upfirst bun run dev    # check, fix, then start your app
+upfirst                # check and fix, without starting anything
+upfirst --check        # only show what is missing
+upfirst --yes          # fix without asking, for scripts
 ```
 
-To skip a check or use your own migration command, add this to `package.json`:
+The defaults work without changes. To skip a check or use your own migration command, add this to `package.json`:
 
 ```json
 "upfirst": { "skip": ["node", "REDIS_URL"], "database": "bun run db:migrate" }
 ```
 
-## How is this different from mise?
+<details>
+<summary>How is this different from mise?</summary>
 
-[mise](https://mise.jdx.dev) installs tools such as Node, and can install packages and start services too, once you describe them in a `mise.toml`. upfirst needs no config. It looks at the files your project already has and at what is really on your computer, including which migrations your database is missing. You can use both.
+[mise](https://mise.jdx.dev) installs tools such as Node, and can install packages and start services too, once you describe them in a `mise.toml`. upfirst needs no config, and also finds the migrations your database is missing. You can use both.
+
+</details>
 
 ## Limits
 
 - **Database:** no MySQL, SQLite, MongoDB, Prisma 8, or `db push` without migration files. On a Mac, it has only been tested with Prisma.
-- **Packages:** no Yarn Plug'n'Play. bun, yarn 4 and pnpm 9 can leave no sign that an install was cut off, so with those upfirst only knows about installs it started itself.
+- **Packages:** no Yarn Plug'n'Play. Bun, yarn 4 and pnpm 9 can leave no sign that an install was cut off, so with those upfirst only knows about installs it started itself.
 - **Tunnels:** if you reach a remote database through a tunnel, it looks local to upfirst. Answer no when it asks, and don't use `--yes` there.
 
 ## License
 
-MIT
+[MIT](LICENSE)
