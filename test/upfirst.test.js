@@ -79,6 +79,12 @@ test('addresses: only this machine, with the usual port when none is given', () 
   assert.ok(local('127.0.0.1') && local('[::1]') && !local('localhost.example.com') && !local('10.0.0.5'));
 });
 
+test('it says so when the database could not be checked', () => {
+  const files = { 'knexfile.js': "module.exports = { connection: require('config').get('db') }", 'migrations/1_a.js': '' };
+  const yaml = upfirst(app(files), '--check'); assert.equal(yaml.code, 0); assert.match(yaml.out, /✓ Ready\n  Database not checked: no Postgres address/);
+  const inside = upfirst(app({ ...files, 'knexfile.js': '', '.env': 'DATABASE_URL=postgres://a:b@db-in-docker:5432/x' }), '--check'); assert.equal(inside.code, 0); assert.match(inside.out, /"db-in-docker" looks like a container name/);
+});
+
 test('--check changes nothing and fails when something is missing', () => {
   const dir = app({ '.env.example': 'A=1\n' }), r = upfirst(dir, '--check'); assert.equal(r.code, 1); assert.ok(!fs.existsSync(path.join(dir, '.env')));
 });
@@ -108,7 +114,7 @@ test('database', { skip: !DB && 'set UPFIRST_TEST_DB to run these' }, async t =>
   t.after(async () => { await db.end(); await admin.query(`drop database ${name} with (force)`); await admin.end(); });
 
   await t.test('an empty database needs every change', async () => { const [x] = await check(app(knex)); assert.deepEqual([x.names, x.ask], [['1_a.js', '2_b.js'], null]); });
-  await t.test('tables made another way are left alone', async () => { await db.query('create table orders(id int)'); assert.deepEqual(await kinds(app(knex)), []); });
+  await t.test('tables made another way are left alone', async () => { await db.query('create table orders(id int)'); const [x, ...rest] = await check(app(knex)); assert.ok(x.note && !x.run); assert.equal(rest.length, 0); });
   await t.test('only the new change is reported', async () => { await db.query("create table knex_migrations(name text); insert into knex_migrations values ('1_a.js')"); assert.deepEqual((await check(app(knex)))[0].names, ['2_b.js']); });
   await t.test('without a yes, a database with tables in it is not changed', () => { const r = upfirst(app(knex)); assert.equal(r.code, 1); assert.match(r.out, /Not applied/); assert.doesNotMatch(r.out, /→/); });
   await t.test('Prisma: a failed or rolled back change is not applied', async () => {

@@ -41,9 +41,12 @@ async function allowed({ id, name }) {
   return /^n/i.test(a.trim()) ? false : save();
 }
 
-const cwd = process.cwd(); let need = await check(cwd), refused = false;
-if (flags.has('--check')) { if (need.length) { console.log('Before this app can run:'); show(need); } else console.log(green('✓ Ready')); process.exit(need.length ? 1 : 0); }
-if (!need.length) console.log(green('✓ Ready') + dim(` ${Math.round(performance.now() - start)} ms`));
+const cwd = process.cwd(); let notes = [], refused = false;
+const look = async () => { const all = await check(cwd); notes = all.filter(x => x.note); return all.filter(x => !x.note); };
+const ready = (extra = '') => { console.log(green('✓ Ready') + dim(extra)); notes.forEach(x => console.log(dim(`  ${x.say}`))); };
+let need = await look();
+if (flags.has('--check')) { if (need.length) { console.log('Before this app can run:'); show(need); } else ready(); process.exit(need.length ? 1 : 0); }
+if (!need.length) ready(` ${Math.round(performance.now() - start)} ms`);
 else {
   console.log('Getting this app ready:'); show(need);
   const seen = new Set(need.map(x => x.say));
@@ -59,11 +62,11 @@ else {
       if (!r.ok && /docker/.test(x.run) && /docker (daemon|api|desktop)|docker\.sock|docker: (command )?not found/i.test(r.out)) { console.log(yellow('Docker is not running (or not installed). Start it, then run this again.')); process.exit(1); }
       if (!r.ok) { console.log(r.out.trim() + `\n\n${yellow('That step failed, so I stopped before starting your app.')}`); process.exit(1); }
     }
-    const next = await check(cwd);
+    const next = await look();
     if (x.run && next.some(y => y.say === x.say)) { console.log(yellow('That step ran, but the problem is still there, so I left it.')); break; }
     show(next.filter(y => !seen.has(y.say))); next.forEach(y => seen.add(y.say)); need = next;
   }
-  if (!need.length) console.log(green('✓ Ready')); else if (!args.length) process.exit(1);
+  if (!need.length) ready(); else if (!args.length) process.exit(1);
 }
 if (args.length) {
   const c = spawn(args[0], args.slice(1), { stdio: 'inherit', shell: process.platform === 'win32' });

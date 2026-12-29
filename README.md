@@ -24,6 +24,8 @@ When nothing is missing, it prints `✓ Ready` and starts your app.
 
 There is nothing to set up. It works on a fresh clone too.
 
+It is for running an app on your own computer. The app's database, cache and other services can be in Docker.
+
 ## What it checks
 
 It compares what the project says it needs with what is really on your machine.
@@ -66,6 +68,10 @@ Prefer `npx upfirst npm run dev` over putting `upfirst` inside your `dev` script
 - Database changes on MySQL, SQLite or MongoDB.
 - Projects that use `db push` instead of migration files.
 - Yarn Plug'n'Play packages.
+- Settings kept in YAML or other files. It reads `.env` files and your terminal, so tools that pass settings through the terminal work.
+- An app that runs inside a container itself, or in Kubernetes. It checks your computer, not the inside of the container.
+
+When it finds database changes but can't check them, it says so under `✓ Ready`.
 
 ## Options
 
