@@ -7,7 +7,7 @@ import { json } from './project.js';
 
 const HELP = `upfirst gets your project ready, then starts it.
 
-  upfirst npm run dev     check, fix what it can, then run the command
+  upfirst bun run dev     check, fix what it can, then run the command
   upfirst                 check and fix, without starting anything
   upfirst --check         only look, change nothing (exit code 1 if something is missing)
 

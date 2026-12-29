@@ -5,22 +5,22 @@ You pull the latest code, run the app, and it breaks. A package is missing, Redi
 upfirst checks for that before your app starts, and fixes what it can. Put it in front of the command you already use:
 
 ```
-$ npx upfirst npm run dev
+$ bunx upfirst bun run dev
 
 Getting this app ready:
   • 1 package is missing or out of date (zod)
   • redis (port 6379) is not running
   • 1 database change has not been applied (0042_add_teams)
-→ npm install --no-save
+→ bun install --frozen-lockfile
 → docker compose up -d --wait redis
 Apply to myapp on localhost:5432? [Y/n] y
-→ npx --no drizzle-kit migrate
+→ bunx --no-install drizzle-kit migrate
 ✓ Ready (checked packages, settings, services, database, port 3000)
 ```
 
 Then your command runs as usual. If nothing is missing, you only see the `✓ Ready` line.
 
-**Not on npm yet**, so `npx upfirst` doesn't work today. To try it now, clone this repo, run `npm ci` in it, then use `node /path/to/upfirst/src/cli.js npm run dev` in your own project.
+**Not on npm yet**, so `bunx upfirst` doesn't work today. To try it now, clone this repo, run `bun install` in it, then use `node /path/to/upfirst/src/cli.js bun run dev` in your own project.
 
 ## What it checks
 
@@ -38,10 +38,10 @@ Works with npm, pnpm, yarn and bun, and with Prisma, Drizzle and Knex on Postgre
 ## Commands
 
 ```
-npx upfirst npm run dev    check, fix, then run the command
-npx upfirst                check and fix only
-npx upfirst --check        only look, change nothing (exit code 1 if something is missing)
-npx upfirst --yes          don't ask before changing the database
+bunx upfirst bun run dev    check, fix, then run the command
+bunx upfirst                check and fix only
+bunx upfirst --check        only look, change nothing (exit code 1 if something is missing)
+bunx upfirst --yes          don't ask before changing the database
 ```
 
 ## What it won't do
@@ -71,7 +71,7 @@ In `package.json`:
 {
   "upfirst": {
     "skip": ["REDIS_URL", "node"],
-    "database": "npm run db:migrate"
+    "database": "bun run db:migrate"
   }
 }
 ```
