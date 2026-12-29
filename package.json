@@ -1,10 +1,11 @@
 {
   "name": "upfirst",
   "version": "0.1.0",
-  "description": "Run it before your dev server. It installs missing packages, adds new .env settings, applies database changes, then starts your app.",
+  "description": "Run it before your dev server. It installs missing packages, starts your services, applies database changes, shows missing settings, then starts your app.",
   "keywords": ["dev server", "git pull", "migrations", "env", "setup", "prisma", "drizzle", "knex"],
   "license": "MIT",
   "author": "Enrique Jose Ortega",
+  "repository": { "type": "git", "url": "git+https://github.com/ejportega/upfirst.git" },
   "type": "module",
   "bin": { "upfirst": "src/cli.js" },
   "files": ["src"],
