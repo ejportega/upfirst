@@ -91,6 +91,8 @@ test('bun: an install that upfirst started is remembered until one finishes', as
   const old = app({ 'package.json': { dependencies: { a: '^1.0.0' } }, 'pnpm-lock.yaml': pnpm('1.0.0'), 'node_modules/.pnpm/lock.yaml': pnpm('1.0.0'), 'node_modules/.modules.yaml': '', 'node_modules/a/package.json': {} });
   installStarted(old);
   assert.equal((await need(old))[0].run, 'pnpm install --frozen-lockfile && pnpm rebuild', 'pnpm 9 skips the missed setup steps without it');
+  fs.writeFileSync(path.join(old, 'node_modules/.modules.yaml'), '{ "packageManager": "pnpm@12.0.0" }');
+  assert.deepEqual(await need(old), [], 'pnpm 11 fails when a package is not allowed to run its setup, but the install did finish');
   installFinished(old);
 });
 

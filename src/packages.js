@@ -38,13 +38,16 @@ export function packages({ app, root, lock, pm }) {
 // npm, pnpm and yarn write a record at the end of an install, so without one it was cut off.
 function cutOff(root, pm, text) {
   const inside = file => has(path.join(root, 'node_modules', file));
-  if (has(startedNote(root)) && !inside('.package-lock.json') && !inside('.yarn-integrity')) return true;
+  if (has(startedNote(root)) && !inside('.package-lock.json') && !inside('.yarn-integrity') && !(pnpmMajor(root) >= 10)) return true; // newer pnpm keeps a good record itself
   if (pm === 'npm') return !inside('.package-lock.json') && /"(\S*\/)?node_modules\/[^"]+": *\{/.test(text ?? '');
   if (pm === 'pnpm') return inside('.pnpm') && !inside('.modules.yaml');
   if (pm !== 'yarn' || inside('.package-lock.json') || inside('.pnpm')) return false; // installed with something else
   if (!/^__metadata:/m.test(text ?? '')) return !inside('.yarn-integrity') && /^ {2}resolved /m.test(text ?? '');
   return !inside('.yarn-state.yml') && /^nodeLinker: *["']?node-modules\b/m.test(read(path.join(root, '.yarnrc.yml')) ?? '');
 }
+
+// The pnpm version that did the last install.
+const pnpmMajor = root => Number(read(path.join(root, 'node_modules/.modules.yaml'))?.match(/packageManager["']?: ["']?pnpm@(\d+)/)?.[1]);
 
 // The command that also runs the setup steps that were missed. A normal install skips those in npm, bun and older pnpm.
 function again(root, pm, run) {
@@ -92,8 +95,7 @@ const outdated = {
     const got = app(read(path.join(root, 'node_modules/.pnpm/lock.yaml')));
     if (got == null || got === app(text)) return [];
     // They can differ for good reasons, such as installing only one app, so pnpm has the last word.
-    const major = Number(read(path.join(root, 'node_modules/.modules.yaml'))?.match(/packageManager["']?: ["']?pnpm@(\d+)/)?.[1]);
-    if (major >= 10) {
+    if (pnpmMajor(root) >= 10) {
       const asked = spawnSync('pnpm', ['--config.verify-deps-before-run=error', 'exec', 'node', '-e', '0'], { cwd: root, stdio: 'ignore', shell: process.platform === 'win32' });
       if (asked.status === 0) return [];
     }
