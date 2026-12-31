@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -51,23 +52,38 @@ function composeSetups({ app, root }) {
   return [...scripted, ...usual].filter(s => { const key = s.cwd + ' ' + s.flags; return !seen.has(key) && seen.add(key); });
 }
 
-// Asks Docker itself how it reads the files, so anything Docker understands works here too.
-function askCompose({ cwd, flags }) {
-  const r = spawnSync(`docker compose ${flags} --profile "*" config --format json`, { cwd, shell: true, encoding: 'utf8', maxBuffer: 1 << 26 });
-  if (r.status !== 0) return { error: r.stderr.trim().split('\n').at(-1) || 'docker compose failed' };
-  const services = Object.entries(JSON.parse(r.stdout).services ?? {});
-  return { services: services.flatMap(([name, s]) => (s.ports ?? []).map(p => ({ name, port: Number(p.published), inside: p.target, built: Boolean(s.build) }))) };
+const inside = (place, dir) => (place + path.sep).startsWith(dir + path.sep);
+
+// Is this the app's own folder, one around it, or a package in it?
+function hasCode(place, folders) {
+  try { place = fs.realpathSync(place); } catch {}
+  const isPackage = path.basename(place) === 'package.json' || has(path.join(place, 'package.json'));
+  return folders.some(own => inside(own, place) || (isPackage && inside(place, own)));
 }
 
-export async function services(project, vars, skip) {
+// Could this container be the app you are about to run? Then it has your code or takes your port. Docker also starts what it depends on, so that counts too.
+function couldBeApp(containers, name, own) {
+  const s = containers[name] ?? {}, places = [s.build?.context, ...(s.volumes ?? []).filter(v => v.type === 'bind').map(v => v.source)].filter(Boolean);
+  return (s.ports ?? []).some(p => own.ports.includes(Number(p.published))) || places.some(place => hasCode(place, own.folders)) || Object.keys(s.depends_on ?? {}).some(other => couldBeApp(containers, other, own));
+}
+
+// Asks Docker itself how it reads the files, so anything Docker understands works here too.
+function askCompose({ cwd, flags }, own) {
+  const r = spawnSync(`docker compose ${flags} --profile "*" config --format json`, { cwd, shell: true, encoding: 'utf8', maxBuffer: 1 << 26 });
+  if (r.status !== 0) return { error: r.stderr.trim().split('\n').at(-1) || 'docker compose failed' };
+  const containers = JSON.parse(r.stdout).services ?? {};
+  return { services: Object.entries(containers).flatMap(([name, s]) => (s.ports ?? []).map(p => ({ name, port: Number(p.published), inside: p.target, maybeApp: Boolean(s.build) || couldBeApp(containers, name, own) }))) };
+}
+
+export async function services(project, vars, skip, own) {
   const all = addresses(vars).filter(a => !skip.has(a.name)), need = [], notes = [], starts = new Map();
   if (!all.length) return {};
   const up = await Promise.all(all.map(a => answers(a.host, a.port))), down = all.filter((_, i) => !up[i]);
-  const setups = down.length ? composeSetups(project).map(setup => ({ setup, ...askCompose(setup) })) : [];
+  const setups = down.length ? composeSetups(project).map(setup => ({ setup, ...askCompose(setup, own) })) : [];
 
   for (const a of down) {
     // On other ports, only start what a file made for development takes ready-made, and never what could be the app itself.
-    const fits = setup => s => s.port === a.port && (SERVICE_PORTS.has(s.inside) || (setup.flags && !s.built && !OWN_ADDRESS.test(a.name)));
+    const fits = setup => s => s.port === a.port && (SERVICE_PORTS.has(s.inside) || (setup.flags && !s.maybeApp && !OWN_ADDRESS.test(a.name)));
     const from = setups.find(s => s.services?.some(fits(s.setup))), service = from?.services.find(fits(from.setup)).name;
     if (service && !skip.has(service)) starts.set(from.setup, new Map(starts.get(from.setup)).set(service, a.port));
     else if (!service && a.certain) need.push({ kind: 'services', say: `Nothing is answering at ${a.host}:${a.port}, which ${a.name} points to`, tell: ['Start it, then run this again'] });

@@ -265,6 +265,30 @@ test('services: starts only what the settings point to, and never the app itself
   assert.deepEqual((await need(helper)).map(x => x.run), ['docker compose -f compose.dev.yml up -d --wait kv']);
 });
 
+test('services: a container that could be the app itself is never started, whatever its setting is called', { skip: !has('docker') && 'needs docker' }, async () => {
+  const runs = async (containers, more = {}, folder = '.', ...args) => {
+    const dir = app({ 'package.json': { scripts: { dev: 'node server.js' } }, 'compose.dev.yml': `services:\n  ${containers.join('\n  ')}\n`, '.env': 'API_URL=http://localhost:59995', ...more });
+    return (await need(path.join(dir, folder), ...args)).map(x => x.run);
+  };
+  const starts = ['docker compose -f compose.dev.yml up -d --wait api'];
+  const api = more => `api: { image: node, ports: ["59995:3000"]${more} }`;
+  // It has the code: all of it, only a part, or that of one of the apps.
+  for (const from of ['.', '..', './package.json', './server', './apps', './apps/api']) {
+    assert.deepEqual(await runs([api(`, volumes: ["${from}:/app"]`)], { 'server/package.json': {}, 'apps/api/package.json': {} }), [], from);
+  }
+  assert.deepEqual(await runs([api(', volumes: ["./api.conf:/etc/api.conf", "./data:/data", "cache:/cache"]') + '\nvolumes: { cache: {} }'], { 'api.conf': '', 'data/x': '' }), starts, 'only settings and data');
+  // It has the code of another app than the one you are in.
+  assert.deepEqual(await runs([api(', volumes: ["./apps/api:/app"]')], { 'package.json': { workspaces: ['apps/*'] }, 'node_modules/x': '', 'apps/api/package.json': {}, 'apps/web/package.json': {} }, 'apps/web'), starts);
+  // It takes the port of the app, which .env, the script or the tool says.
+  const env = 'API_URL=http://localhost:59995\n';
+  assert.deepEqual(await runs([api('')], { '.env': env + 'PORT=59995' }), []);
+  assert.deepEqual(await runs([api('')], { 'package.json': { scripts: { dev: 'next dev -p 59995' } } }, '.', 'npm', 'run', 'dev'), []);
+  assert.deepEqual(await runs([api('')], { '.env': env + 'PORT=59996' }), starts);
+  // Docker starts what a container depends on too.
+  assert.deepEqual(await runs([api(', depends_on: [web]'), 'web: { build: . }']), []);
+  assert.deepEqual(await runs([api(', depends_on: [kv]'), 'kv: { image: kv }']), starts);
+});
+
 // ---------- node
 
 test('node: reads version ranges the way npm does', () => {
