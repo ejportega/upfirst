@@ -461,4 +461,17 @@ test('database', { skip: !DB && 'set UPFIRST_TEST_DB to run these' }, async t =>
     const folder = name => ({ [`drizzle/${name}/migration.sql`]: '', [`drizzle/${name}/snapshot.json`]: '' });
     assert.equal(await found({ '.env': knex['.env'], ...folder('20260101000000_a'), ...folder('20260102000000_b') }), '20260102000000_b');
   });
+  await t.test('Drizzle: a skipped change that you ran yourself stops showing once you add it to the list', async () => {
+    await db.query("create table drizzle.by_hand(id serial, hash text not null, created_at bigint); insert into drizzle.by_hand(hash, created_at) values ('a', 1000), ('from another branch', 3000)");
+    const dir = app({ '.env': knex['.env'], 'drizzle.config.ts': "export default { migrations: { schema: 'drizzle', table: 'by_hand' } }", 'drizzle/0001_older.sql': 'create table older(id int)', 'drizzle/meta/_journal.json': { entries: [{ tag: '0000_a', when: 1000 }, { tag: '0001_older', when: 500 }] } });
+    const before = await look(dir);
+    assert.deepEqual(before.need.map(x => x.say), ['The database change 0001_older was skipped']);
+    await db.query(fs.readFileSync(path.join(dir, 'drizzle/0001_older.sql'), 'utf8'));
+    await db.query(before.need[0].tell.at(-1));
+    assert.deepEqual((await db.query("select hash = encode(sha256('create table older(id int)'), 'hex') as same from drizzle.by_hand where created_at = 500")).rows, [{ same: true }]);
+    const after = await look(dir);
+    assert.deepEqual(after.need, []);
+    assert.match(before.notes.join(), /also has 1 newer change/);
+    assert.deepEqual(after.notes, before.notes);
+  });
 });

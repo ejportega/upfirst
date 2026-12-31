@@ -6,6 +6,7 @@ import { isLocal, answers } from './services.js';
 const EXEC = { npm: 'npx --no', pnpm: 'pnpm exec', yarn: 'yarn', bun: 'bunx --no-install' }; // never downloads another version of the tool
 const files = (dir, test) => list(dir).map(e => e.name).filter(test).sort();
 const time = name => Date.UTC(name.slice(0, 4), name.slice(4, 6) - 1, name.slice(6, 8), name.slice(8, 10), name.slice(10, 12), name.slice(12, 14));
+const hashOf = (dir, name) => createHash('sha256').update(read(path.join(dir, `${name}.sql`)) ?? '').digest('hex'); // the way Drizzle does it
 
 // How each tool names its changes on disk, and where it writes down the ones it has applied.
 const TOOLS = [
@@ -29,12 +30,13 @@ const TOOLS = [
     is: dir => has(path.join(dir, 'meta/_journal.json')) || list(dir).some(e => e.isDirectory() && has(path.join(dir, e.name, 'snapshot.json')) && has(path.join(dir, e.name, 'migration.sql'))),
     changes: dir => json(path.join(dir, 'meta/_journal.json'))?.entries.map(e => ({ name: e.tag, at: e.when })) ?? files(dir, name => has(path.join(dir, name, 'migration.sql'))).map(name => ({ name, at: time(name) })),
     table: config => [config.match(/migrations:\s*\{[^}]*schema:\s*['"](\w+)/)?.[1] ?? 'drizzle', config.match(/migrations:\s*\{[^}]*table:\s*['"](\w+)/)?.[1] ?? '__drizzle_migrations'],
-    applied: rows => rows.sort((a, b) => a.id - b.id).map(r => r.name ?? Number(r.created_at)),
+    // The stable version applies changes in the order of their time. One that was added by hand has a later id, but isn't newer.
+    applied: rows => rows.some(r => r.name) ? rows.sort((a, b) => a.id - b.id).map(r => r.name ?? Number(r.created_at)) : rows.map(r => Number(r.created_at)).sort((a, b) => a - b),
     // The stable version only runs changes newer than the last one it applied, and silently skips the rest.
     skipped: (dir, changes, rows) => {
       if (rows.some(r => r.name)) return []; // newer versions keep the name, and skip nothing
       const last = Math.max(0, ...rows.map(r => Number(r.created_at))), times = new Set(rows.map(r => Number(r.created_at))), hashes = new Set(rows.map(r => r.hash));
-      return changes.filter(c => c.at <= last && !times.has(c.at) && !hashes.has(createHash('sha256').update(read(path.join(dir, `${c.name}.sql`)) ?? '').digest('hex')));
+      return changes.filter(c => c.at <= last && !times.has(c.at) && !hashes.has(hashOf(dir, c.name)));
     },
   },
   {
@@ -114,7 +116,8 @@ async function one({ root, pm }, dir, varsFor, options, only) {
     const byTime = tool.skipped && rows.every(r => !r.name);
     const missing = changes.filter(c => byTime ? c.at > last : !isApplied(c)).map(c => c.name);
     const need = skipped.map(c => ({ kind: 'database', say: `The database change ${c.name} was skipped`,
-      tell: [`${tool.name} never runs a change that is older than the last one it applied. This happens after merging branches`, `Run ${path.relative(root, path.join(dir, `${c.name}.sql`))} on ${name} yourself, or delete it and generate it again`] }));
+      tell: [`${tool.name} never runs a change that is older than the last one it applied. This happens after merging branches`, `Run ${path.relative(root, path.join(dir, `${c.name}.sql`))} on ${name} yourself, or delete it and generate it again`,
+        `Once you have run it, run this on ${name} too, so it counts as applied:`, `  insert into ${full} (hash, created_at) values ('${hashOf(dir, c.name)}', ${c.at});`] }));
     // Changes applied after the last one this branch knows: left over from another branch.
     const known = new Set(changes.flatMap(c => [plain(c.name), String(c.at)]));
     const extra = order.slice(order.findLastIndex(name => known.has(plain(name))) + 1);
