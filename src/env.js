@@ -44,8 +44,9 @@ export function env({ cwd, app, root }, command, skip) {
   const here = [...new Set([app, root])];
   const others = findFolders(root, dir => exampleIn(dir), 3).filter(dir => !here.includes(dir)).sort((a, b) => a.split(path.sep).length - b.split(path.sep).length), used = others.filter(dir => envFilesIn(dir, command).length);
   if (others.length && !here.some(exampleIn) && ![...here, ...used].some(dir => envFilesIn(dir, command).length)) { // a fresh clone of a repo with several apps
-    const show = file => path.relative(cwd, file);
-    return { checked: 'settings', need: [{ kind: 'settings', say: 'There are no .env files yet', tell: ['Make the ones you need, then fill in your own values:', ...others.slice(0, 6).map(dir => '  ' + copy(show(exampleIn(dir)), show(path.join(dir, '.env')))), ...(others.length > 6 ? [`  and ${others.length - 6} more`] : [])] }] };
+    const show = file => path.relative(cwd, file), without = others.filter(dir => folder(dir, cwd, command, skip).length); // an app with all its settings in the terminal, or skipped, needs none
+    if (!without.length) return { checked: 'settings', need: [] };
+    return { checked: 'settings', need: [{ kind: 'settings', say: 'There are no .env files yet', tell: ['Make the ones you need, then fill in your own values:', ...without.slice(0, 6).map(dir => '  ' + copy(show(exampleIn(dir)), show(path.join(dir, '.env')))), ...(without.length > 6 ? [`  and ${without.length - 6} more`] : [])] }] };
   }
   const dirs = [...here, ...used].filter(exampleIn);
   return dirs.length ? { checked: 'settings', need: dirs.flatMap(dir => folder(dir, cwd, command, skip)) } : {};

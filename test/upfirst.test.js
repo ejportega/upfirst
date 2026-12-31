@@ -201,6 +201,16 @@ test('settings: in a fresh clone with several apps, it shows how to make each fi
   assert.deepEqual(await need(app({ ...files, 'apps/web/.env': 'A=2' })), []);
 });
 
+test('settings: with several apps, one that comes from the terminal or is in "skip" is not missing', t => {
+  const dir = app({ 'package.json': { workspaces: ['apps/*'], upfirst: { skip: ['SKIPPED'] } }, 'node_modules/x': '', 'apps/web/package.json': {}, 'apps/web/.env.example': 'SKIPPED=\nIN_TERMINAL=', 'apps/docs/package.json': {}, 'apps/docs/.env.example': 'SKIPPED=' });
+  const before = upfirst(dir, '--check');
+  assert.equal(before.code, 1);
+  assert.match(before.out, /There are no \.env files yet\n.*\n +(cp|copy) apps\/web\/\.env\.example apps\/web\/\.env\n$/, 'only the app that misses something');
+  t.after(() => delete process.env.IN_TERMINAL);
+  process.env.IN_TERMINAL = '1';
+  assert.deepEqual(upfirst(dir, '--check'), { code: 0, out: '✓ Ready (checked packages, settings)\n' });
+});
+
 test('settings: one you have in another .env file, or turned off, is not missing', async () => {
   assert.deepEqual(await need(app({ '.env.example': 'A=1\nB=2\nC=3\n', '.env': '# B=2', '.env.local': 'A=9', '.env.dev': 'C=1' })), []);
   const staging = { '.env.example': 'A=1', '.env.staging': 'A=1' };
